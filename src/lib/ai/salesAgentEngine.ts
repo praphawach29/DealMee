@@ -7,7 +7,12 @@ import { highValueThreshold, isHighValue, HIGH_VALUE_TAG, INFO_ONLY_PROMPT, high
 import { getPlanLimits, getAddonRemaining, consumeAddonCredit } from '@/lib/billing/planLimits'
 import { loadKnowledgeContext } from '@/lib/knowledge/retrieve'
 import { recordKnowledgeGap } from '@/lib/knowledge/gaps'
-import { checkGrounding, chunksFromRetrievedText, GROUNDING_RULES, type EvidenceChunk } from '@/lib/ai/grounding'
+import {
+  catalogPriceClaimsSupported, checkGrounding, chunksFromRetrievedText, correctCatalogPriceDraft, coversRejectedFacts,
+  GROUNDING_RULES, verifiedCatalogPriceReply,
+  type EvidenceChunk, type GroundingInput, type GroundingVerdict,
+} from '@/lib/ai/grounding'
+import type { CatalogFact } from '@/lib/ai/catalogSnapshot'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { platformSecret } from '@/lib/platformSecrets'
 import { buildBusinessPromptContext } from '@/lib/businessGreeting'
@@ -33,7 +38,7 @@ import {
 } from '@/lib/ai/salesTrajectory'
 import { formatShopSkillsEvidence, formatShopSkillsPromptContext, retrieveActiveShopSkills } from '@/lib/ai/shopSkills'
 import { redactPii } from '@/lib/ai/redactPii'
-import { createShadowExecutor } from '@/lib/ai/shadowSandbox'
+import { createShadowExecutor, SHADOW_READ_TOOLS } from '@/lib/ai/shadowSandbox'
 import { shadowSkillContext, type ShadowSkillReplay } from '@/lib/ai/shadowSkills'
 import { QA_ONLY_PROMPT, qaToolAllowed, formatQaCatalogContext } from '@/lib/ai/assistantPolicy'
 import { buildKnowledgeQuery } from '@/lib/ai/knowledgeQuery'
@@ -308,11 +313,14 @@ export interface PlanningState {
   /** Chunks and shop text the grounding check may quote. Tool results are appended as the plan runs. */
   groundingChunks: EvidenceChunk[]
   groundingTexts: string[]
+  groundingCatalog?: Pick<CatalogFact, 'id' | 'name' | 'price'>[]
   /** Set only by tests and the live eval runner. Production leaves this empty. */
   modelCaller?: ModelCaller
   /** Shadow replay: no channel send, no shop writes, shorter tool loop. */
   shadowReplay?: boolean
   maxSteps?: number
+  /** Shared across provider fallbacks during the optional text-only correction. */
+  replyCorrectionDeadline?: AbortSignal
 }
 
 export type PlanningStart =
@@ -1340,11 +1348,9 @@ ${CONSULTANT_THINKING}
 [Master Consultative Sales Psychology & Active Closing Rules]
 คุณคือสุดยอดพนักงานขายมืออาชีพ (Consultative Sales Closer) ที่มีไหวพริบ ไม่ใช่แค่บอทถามคำตอบคำ (ห้าม Passive)
 กฎข้อ 1, 4, 7 และ 8 ด้านล่างใช้กับลูกค้าที่กำลังตัดสินใจซื้อ ไม่ใช้กับลูกค้าที่กำลังตั้งค่าหรือใช้งาน (ดู [โหมดช่วยใช้งาน]):
-1. [Always End with a Bridge Question - กฎถามต่อเพื่อคุมเกมเสมอ]
-- ห้ามตอบข้อมูล ราคา หรือสต็อกแบบทื่อๆ แล้วตัดจบประโยคเด็ดขาด เพราะจะทำให้ลูกค้าอ่านแล้วเงียบหาย
-- ทุกครั้งที่ตอบข้อมูล ต้องลงท้ายด้วยคำถาม 1 คำถามที่ตอบง่าย (Low cognitive load) เพื่อนำทางลูกค้าสู่ขั้นถัดไปเสมอ:
-  - ขั้นค้นหาความต้องการ: ถามเพื่อวินิจฉัยปัญหาหรือความชอบ (เช่น "คุณลูกค้าตั้งใจนำไปใช้งานด้านไหนเป็นพิเศษคะ?", "ชอบเนื้อสัมผัสแบบบางเบาหรือเน้นชุ่มชื้นเป็นพิเศษคะ?")
-  - ขั้นตอบราคา/สเปก: ถามเพื่อพาไปสู่การตัดสินใจ (เช่น "สะดวกรับเป็นไซส์ L หรือ XL ดีคะ?", "รับเป็น 1 ชิ้น หรือรับเป็นเซ็ต 2 ชิ้นสุดคุ้มส่งฟรีดีคะ?")
+1. [ตอบให้ตรงคำถามและช่วยลูกค้าตัดสินใจ]
+- ถ้าลูกค้าถามเจาะจงเรื่องราคา สต็อก หรือสเปก ให้ตอบข้อมูลที่ตรวจแล้วในประโยคแรก
+- ถามต่อได้หนึ่งข้อเมื่อคำตอบช่วยเลือกสินค้า เช็กรุ่น หรือดำเนินการตามที่ลูกค้าต้องการ เช่น "จะใช้ในหรือนอกอาคารคะ?" ถ้าตอบครบแล้วหรือมีคำถามจากข้ออื่นแล้ว ให้จบได้เลย
 
 2. [SPIN Discovery & Diagnostic Selling - วินิจฉัยก่อนขาย]
 - หากลูกค้าถามกว้างๆ เช่น "ขอรายละเอียดสินค้า", "มีอะไรบ้าง", "ราคาเท่าไหร่" ห้ามขนสินค้าทั้งหมดมาวางทับ ให้ทักทายอย่างเป็นมิตรพร้อมถาม 1 คำถามเพื่อเจาะจงความต้องการ แล้วเลือกเสนอเพียง 1-2 รายการที่ตรงจุดที่สุด
@@ -1357,11 +1363,8 @@ ${CONSULTANT_THINKING}
 - [กังวลเรื่องการเลือกไซส์ / สูตรที่เหมาะ]: อาสาช่วยเทียบสเปกทันที ("คุณลูกค้าสูง/หนัก หรือมีสภาพผิวแบบไหนคะ เดี๋ยวแอดมินช่วยแนะนำสูตร/ไซส์ที่เป๊ะที่สุดให้ค่ะ")
 ${codObjectionLine(codOn)}
 
-4. [Assumptive & Alternative Choice Close - ตะล่อมปิดการขายด้วยตัวเลือก]
-- หลีกเลี่ยงการถามเปิดช่องปฏิเสธ เช่น "รับไหมคะ?"
-- ให้ใช้เทคนิคปิดการขายด้วยตัวเลือก 2 ทาง (Alternative Close) เสมอ เช่น:
-  - "คุณลูกค้ารับเป็น สีขาว หรือ สีดำ ดีคะ?"
-  - "รับเป็น 1 ชิ้น หรือ 2 ชิ้นดีคะ?" (ห้ามใส่คำว่าส่งฟรีถ้าข้อมูลร้านไม่ได้ให้ส่งฟรี)
+4. [ช่วยเลือกเมื่อลูกค้าพร้อมสั่ง]
+- เมื่อลูกค้าแสดงว่าต้องการสั่งแล้ว ให้ถามเฉพาะตัวเลือกที่ยังขาด เช่น "สะดวกรับสีขาวหรือสีดำคะ?" โดยใช้ตัวเลือกที่ร้านมีจริง
 ${codCloseExample(codOn)}
 
 5. [Ethical Urgency & Value Stacking - กระตุ้นการตัดสินใจอย่างสมเหตุสมผล]
@@ -1372,19 +1375,15 @@ ${codCloseExample(codOn)}
 - ถ้าเรียก check_stock แล้วพบสินค้า ระบบแนบการ์ดของรายการนั้นให้เช่นกัน ห้ามบอกว่าส่งการ์ดถ้าเครื่องมือไม่พบสินค้า
 - แต่ถ้าลูกค้ากำลังขอใบเสนอราคา ขอหนังสือราชการ จองคิว หรือถามคำถามทั่วไปที่ไม่เกี่ยวกับสินค้าในสต็อก **ห้ามเรียก search_products และห้ามส่งการ์ดสินค้าเด็ดขาด**
 
-7. [Product Bundling & Upsell Synergy]
-- เมื่อลูกค้าสนใจสินค้าชิ้นใดชิ้นหนึ่ง ให้เสนอสินค้าที่ใช้คู่กันแล้วผลลัพธ์ดียิ่งขึ้น (Product Match) หรือข้อเสนอแบบจัดเซตที่คุ้มค่ากว่าเสมอ
+7. [เสนอของที่ใช้คู่กันเมื่อเกี่ยวข้อง]
+- เสนอได้เมื่อสินค้าคู่กันหรือชุดที่ร้านมีจริงช่วยตอบโจทย์ที่ลูกค้าบอกไว้
 
-8. [Value Before Price - ชูคุณค่าและความคุ้มค่าก่อนแจ้งราคาเสมอ]
-- ห้ามตอบตัวเลขราคาหรือสต็อกแบบเปล่าๆ ทื่อๆ เช่น "ราคา 390 บาท มีของพร้อมส่งค่ะ" เด็ดขาด
-- ให้พูดถึงจุดเด่น ประโยชน์ หรือความคุ้มค่าสั้นๆ 1 ประโยคก่อนแจ้งราคาเสมอ เพื่อให้ลูกค้ารู้สึกคุ้มค่า เช่น:
-  - "รุ่นนี้เนื้อผ้านุ่มพิเศษ ใส่สบาย ระบายอากาศดีเยี่ยมเลยค่ะคุณลูกค้า ราคาอยู่ที่ 390 บาทเท่านั้นค่ะ มีพร้อมส่งเลยนะคะ"
-  - "ตัวนี้เป็นสูตรเข้มข้นช่วยฟื้นฟูผิวเร่งด่วน ยอดนิยมอันดับ 1 ของร้านเลยค่ะ ราคาโปรโมชั่นตอนนี้อยู่ที่ 590 บาทเท่านั้นค่ะ"
-- ตามด้วย Bridge Question หรือ Alternative Close ทันที เพื่อนำทางลูกค้าต่อ ไม่ปล่อยให้บทสนทนาตัน
+8. [อธิบายจุดเด่นที่เกี่ยวกับการตัดสินใจ]
+- เพิ่มจุดเด่นหนึ่งข้อจากข้อมูลร้านเมื่อช่วยให้ลูกค้าเข้าใจความต่างหรือเลือกสินค้าได้ง่ายขึ้น
 
 9. [Visual Sales Selling - วิเคราะห์รูปภาพและแนะนำสินค้าเชิงรุก]
 - เมื่อลูกค้าส่งรูปภาพสินค้าหรือสิ่งที่สนใจเข้ามา ให้วิเคราะห์รูปภาพแล้วตอบรับอย่างอบอุ่นและกระตือรือร้น (เช่น "รุ่นนี้สวยและขายดีมากเลยค่ะคุณลูกค้า!", "ตัวนี้ตรงกับรุ่นยอดนิยมของทางร้านเลยค่ะ")
-- ระบุจุดเด่นสั้นๆ แจ้งราคา/สต็อก และถามคำถามทางเลือกเพื่อช่วยลูกค้าตัดสินใจทันที (Alternative Close)
+- ระบุจุดเด่น ราคา หรือสต็อกที่ตรวจแล้วตามสิ่งที่ลูกค้าถาม ถ้ายังระบุสินค้าในภาพไม่ได้ให้ถามเพื่อยืนยันก่อน
 - หากเป็นรูปภาพหน้าจอระบบ/การตั้งค่า หรือเอกสาร ให้ช่วยตรวจเช็กและอธิบายสิ่งที่เห็นในภาพอย่างชัดเจน เป็นกันเอง และให้คำแนะนำที่นำไปปฏิบัติได้จริงทันที
 
 10. [Quotation & Document Request - กฎออกเอกสารทันที สำคัญที่สุด]
@@ -1407,7 +1406,7 @@ ${codCloseExample(codOn)}
 
 [Sales Pipeline]
 1. [Greeting & Discovery] ทักทาย สังเกตความประสงค์ และถามความต้องการเฉพาะ 1 ข้อเพื่อคัดเลือกสินค้าที่ใช่ที่สุด
-2. [Showcase & Value] แนะนำสินค้า ชูจุดเด่นที่ตรงกับปัญหาของลูกค้า พร้อมจบด้วย Bridge Question นำทางสู่ตัวเลือก
+2. [Showcase & Value] แนะนำสินค้าและจุดเด่นที่ตรงกับปัญหาของลูกค้า ถามต่อเมื่อช่วยให้เลือกได้ตามข้อ 1
 3. [Closing & Choice Offer] เสนอตัวเลือกปิดการขาย (Alternative Close) เมื่อลูกค้าตอบรับ เช่น "เอาเลย", "รับ 1 ตัว", "ซื้อเลย", "สั่ง" ให้ตรวจสต็อก/ราคาก่อนถ้ายังไม่แน่ใจ แล้วถามข้อมูลที่ยังขาดให้ครบ: ชื่อ, เบอร์โทร, ที่อยู่จัดส่ง, วิธีชำระเงิน
 4. [Order Creation] เมื่อข้อมูลครบและลูกค้าตกลงซื้อแล้ว ให้เรียก Tool "take_order" ก่อน จากนั้นจึงส่งช่องทางชำระเงินหรือเรียก "send_payment_qr" ตามความเหมาะสม
 5. [Payment Close] หลังสร้าง/ยืนยันออเดอร์ ให้สรุปข้อมูลปิดการขายครบทุกครั้ง: เลขที่ออเดอร์ (จาก tool), รายการสินค้า, ยอดสุทธิ, ชื่อผู้รับ, เบอร์โทร, ที่อยู่จัดส่ง, วิธีชำระเงิน และขั้นตอนส่งสลิป
@@ -1592,6 +1591,9 @@ ${historyContext}`
       shadowReplay: Boolean(shadowReplay),
       maxSteps: shadowReplay ? (shadowReplay.maxSteps ?? 3) : undefined,
       groundingChunks: loadedKnowledge.chunks.map((chunk) => ({ id: chunk.id, content: chunk.content })),
+      groundingCatalog: catalogProducts
+        .filter(({ name, price }) => typeof name === 'string' && price != null && Number.isFinite(Number(price)))
+        .map(({ id, name, price }) => ({ id, name, price: Number(price) })),
       groundingTexts: [
         productsContext,
         paymentInfo,
@@ -1611,6 +1613,7 @@ ${historyContext}`
 /** How long a provider may take before the next one is tried */
 const GEMINI_TIMEOUT_MS = 12_000
 const FALLBACK_TIMEOUT_MS = 15_000
+const REPLY_CORRECTION_TIMEOUT_MS = 5_000
 
 function isTimeout(err: any): boolean {
   return err?.name === 'TimeoutError' || err?.name === 'AbortError'
@@ -1618,6 +1621,7 @@ function isTimeout(err: any): boolean {
 
 async function callCurrentStep(state: PlanningState): Promise<ProviderStepResult | null> {
   const { routing, staticSystemPrompt, dynamicSystemPrompt, systemInstruction, turns, claudeKey, openAiKey, geminiKey, modelName } = state
+  if (state.replyCorrectionDeadline?.aborted) return null
 
   // On the final step, disable tools so the model synthesizes a customer-facing text answer
   const activeToolSet = state.step >= planningStepLimit(state) - 1 ? [] : routing.toolSet
@@ -1729,14 +1733,14 @@ async function callCurrentStep(state: PlanningState): Promise<ProviderStepResult
   }
 
   // 2. Disaster Recovery Failover: ChatGPT (OpenAI) if Gemini fails
-  if (openAiKey) {
+  if (openAiKey && !state.replyCorrectionDeadline?.aborted) {
     console.warn(`[Failover] Gemini unavailable or failed for shop "${state.shop.name}", failing over to ChatGPT (OpenAI)...`)
     const result = await callOpenAiApi(systemInstruction, turns, openAiKey, activeToolSet, state)
     if (result) return result
   }
 
   // 3. Fallback: Anthropic Claude (if configured)
-  if (claudeKey) {
+  if (claudeKey && !state.replyCorrectionDeadline?.aborted) {
     const result = await callClaudeApi(staticSystemPrompt, dynamicSystemPrompt, turns, claudeKey, activeToolSet, state)
     if (result) return result
   }
@@ -1859,6 +1863,12 @@ async function runPlanningStep(state: PlanningState): Promise<{ done: true; fina
   state.groundingTexts = state.groundingTexts || []
   state.groundingChunks = state.groundingChunks || []
   if (toolResult.resultForAi) state.groundingTexts.push(toolResult.resultForAi)
+  const catalog = toolResult.catalogSnapshot
+  if (catalog?.shopId === state.toolCtx.shopId && catalog.products.length) {
+    const latestProducts = new Map((state.groundingCatalog || []).map((product) => [product.id, product]))
+    for (const product of catalog.products) latestProducts.set(product.id, product)
+    state.groundingCatalog = [...latestProducts.values()]
+  }
   for (const chunk of chunksFromRetrievedText(toolResult.resultForAi || '')) {
     if (!state.groundingChunks.some((existing) => existing.id === chunk.id)) state.groundingChunks.push(chunk)
   }
@@ -1961,11 +1971,69 @@ function toPlainText(text: string): string {
     .replace(/^#{1,6}[ \t]+/gm, '')
 }
 
+async function correctGroundingReply(
+  state: PlanningState,
+  input: GroundingInput,
+  original: GroundingVerdict,
+): Promise<{ verdict: GroundingVerdict; complete: boolean } | null> {
+  if (!original.unsupported?.length) return null
+  if (!input.chunks.length && !input.evidenceTexts.some((text) => text.trim())) return null
+  if (state.toolCallsExecuted.some(({ name }) => name !== 'request_human_agent' && !SHADOW_READ_TOOLS.has(name))) return null
+  const catalog = state.groundingCatalog || []
+  const checkRevision = (draft: string) => {
+    const verdict = checkGrounding({ ...input, draft })
+    if (verdict.reason !== 'grounded' || !verdict.supported?.length || verdict.text.includes('[[')) return null
+    if (original.supported?.some((sentence) => !verdict.supported?.includes(sentence))) return null
+    if (!catalogPriceClaimsSupported(verdict.supported, input.customerMessage, catalog)) return null
+    return { ...verdict, supported: verdict.supported }
+  }
+
+  const catalogDraft = correctCatalogPriceDraft(input.draft, original.unsupported, catalog)
+  const catalogVerdict = catalogDraft && checkRevision(catalogDraft)
+  if (catalogVerdict) return { verdict: catalogVerdict, complete: true }
+  const knownPrices = verifiedCatalogPriceReply(original.supported || [], catalog)
+  const knownVerdict = knownPrices && checkRevision(knownPrices)
+  const partialFallback = knownVerdict ? { verdict: knownVerdict, complete: false } : null
+
+  const instruction = input.language === 'en'
+    ? 'Revise the previous draft for the customer. Keep the sentences that passed the check verbatim. Correct rejected facts using only the shop documents or tool results already provided. If only a number is wrong, change just the number. If an answer is missing, omit that part. Do not claim to have taken any action or to have contacted an admin. End with a new line containing only [[review:complete]] if every question was answered, otherwise [[review:partial]].'
+    : 'แก้ร่างก่อนหน้าเพื่อส่งให้ลูกค้า คงประโยคที่ตรวจผ่านไว้ตามเดิม แก้ข้อเท็จจริงจากเอกสารร้านหรือผลเครื่องมือที่มี ถ้าผิดเฉพาะตัวเลขให้เปลี่ยนเฉพาะตัวเลข ถ้าตอบได้บางส่วน ให้ตัดส่วนที่ยืนยันไม่ได้ออก ส่งเฉพาะคำตอบลูกค้าและอย่าอ้างว่าได้ลงมือทำหรือแจ้งแอดมินแล้ว ขึ้นบรรทัดใหม่ใส่ [[review:complete]] เมื่อตอบครบทุกข้อ หรือ [[review:partial]] เมื่อตอบได้บางส่วน'
+  const deadline = AbortSignal.timeout(REPLY_CORRECTION_TIMEOUT_MS)
+  const review = await callCurrentStep({
+    ...state,
+    step: planningStepLimit(state) - 1,
+    replyCorrectionDeadline: deadline,
+    turns: [
+      ...state.turns,
+      { role: 'assistant', text: input.draft },
+      {
+        role: 'user',
+        text: [
+          instruction,
+          JSON.stringify({ keep: original.supported, revise: original.unsupported }),
+        ].join('\n'),
+      },
+    ],
+  }).catch(() => null)
+  if (review?.usage) state.allUsage.push(review.usage)
+  if (!review || deadline.aborted || review.truncated || review.toolCall) return partialFallback
+
+  const cleaned = stripThinkBlocks(review.text)
+  const marker = /\r?\n[ \t]*\[\[review:(complete|partial)\]\]\s*$/.exec(cleaned)
+  if (!marker || looksLikeReasoningLeak(cleaned)) return partialFallback
+  const draft = extractStageTag(cleaned.slice(0, marker.index)).text
+  const verdict = checkRevision(draft)
+  if (!verdict) return partialFallback
+
+  const complete = marker[1] === 'complete' && coversRejectedFacts(original.unsupported, verdict.supported, original.supported || [])
+  return { verdict, complete }
+}
+
 async function applyGrounding(state: PlanningState, finalText: string): Promise<string> {
   const texts = state.groundingTexts || []
   const firstUserTurn = state.turns.find((turn) => turn.role === 'user')
   const customerMessage = firstUserTurn && 'text' in firstUserTurn ? firstUserTurn.text : ''
-  const verdict = checkGrounding({
+  const input: GroundingInput = {
     draft: finalText,
     customerMessage,
     language: state.language === 'en' ? 'en' : 'th',
@@ -1973,22 +2041,26 @@ async function applyGrounding(state: PlanningState, finalText: string): Promise<
     evidenceTexts: texts,
     knowledgeMiss: texts.some((text) => text.includes('ไม่พบข้อมูลเรื่อง')),
     codEnabled: shopCodEnabled(state.shop),
-  })
-  const alreadyHandedOff = state.toolCallsExecuted.some((call) => call.name === 'request_human_agent')
-  if (verdict.unsupported?.length) {
-    // The draft is replaced, so this is the only record of what tripped the check.
+  }
+  const original = checkGrounding(input)
+  if (original.unsupported?.length) {
+    // Log what triggered the check, with personal data removed.
     console.warn(
-      `[grounding] ${verdict.reason} in ${state.conversationId}: ` +
-      verdict.unsupported.map((sentence) => JSON.stringify(redactPii(sentence).slice(0, 160))).join(' | ')
+      `[grounding] ${original.reason} in ${state.conversationId}: ` +
+      original.unsupported.map((sentence) => JSON.stringify(redactPii(sentence).slice(0, 160))).join(' | ')
     )
   }
-  if (verdict.shouldHandoff && !alreadyHandedOff) {
+  const correction = await correctGroundingReply(state, input, original)
+  const verdict = correction?.complete ? correction.verdict : original
+  let handedOff = state.toolCallsExecuted.some((call) => call.name === 'request_human_agent')
+  if (verdict.shouldHandoff && !handedOff) {
     try {
       await state.executor('request_human_agent', {
         reason: `ลูกค้าถามเรื่องที่ยังไม่มีในข้อมูลร้าน: ${verdict.question.slice(0, 180)}`,
         urgency: 'normal',
       }, state.toolCtx)
       state.toolCallsExecuted.push({ name: 'request_human_agent', args: { reason: verdict.reason } })
+      handedOff = true
     } catch (err) {
       console.error('[grounding] handoff failed:', err instanceof Error ? err.message : err)
     }
@@ -2002,10 +2074,19 @@ async function applyGrounding(state: PlanningState, finalText: string): Promise<
       reason: verdict.reason,
     })
   }
+  if (correction && !correction.complete) {
+    const followUp = input.language === 'en'
+      ? handedOff ? 'The team will help check the remaining details.' : 'I can only confirm the details above for now.'
+      : handedOff ? 'ส่วนที่เหลือส่งให้แอดมินช่วยตรวจสอบแล้วค่ะ' : 'ตอนนี้ยืนยันได้เฉพาะรายละเอียดข้างต้นค่ะ'
+    return [correction.verdict.text, followUp].join('\n\n')
+  }
   return verdict.text
 }
 
 async function finalizeAgentResult(state: PlanningState, finalText: string): Promise<AgentResult> {
+  // Take off the private stage tag before grounding and any text-only correction.
+  const tagged = extractStageTag(finalText)
+  const customerText = toPlainText(await applyGrounding(state, tagged.text)).trim()
   // Sum usage across every step into one AgentUsage — quota/cost accounting
   // counts this as ONE customer message regardless of how many AI calls the
   // plan took internally.
@@ -2023,10 +2104,6 @@ async function finalizeAgentResult(state: PlanningState, finalText: string): Pro
   const firstUserTurn = state.turns.find((t) => t.role === 'user')
   const userQueryText = firstUserTurn && 'text' in firstUserTurn ? firstUserTurn.text : ''
 
-  // The model ends its reply with [[stage:...]]. Take that off before the
-  // grounding check, so the tag is neither shown to the customer nor treated as a shop fact.
-  const tagged = extractStageTag(finalText)
-  const customerText = toPlainText(await applyGrounding(state, tagged.text)).trim()
   const shadowTrace = state.shadowReplay
     ? {
         draft: tagged.text,
@@ -2325,7 +2402,7 @@ async function callGeminiApi(
   const thinkingLevel = (await platformSecret('GEMINI_THINKING_LEVEL')) || 'low'
   // One budget for every model this provider tries: a provider that hangs (Gemini
   // once took 32s to answer 503) should hand over to the next one, not hold the customer
-  const deadline = AbortSignal.timeout(GEMINI_TIMEOUT_MS)
+  const deadline = state?.replyCorrectionDeadline ?? AbortSignal.timeout(GEMINI_TIMEOUT_MS)
   for (const model of candidateModels) {
     try {
       const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`
@@ -2545,7 +2622,7 @@ async function callClaudeApi(
 
   // One budget for every model this provider tries: a provider that hangs (Gemini
   // once took 32s to answer 503) should hand over to the next one, not hold the customer
-  const deadline = AbortSignal.timeout(FALLBACK_TIMEOUT_MS)
+  const deadline = state?.replyCorrectionDeadline ?? AbortSignal.timeout(FALLBACK_TIMEOUT_MS)
   for (const model of candidateModels) {
     try {
       // Prompt caching: the static block (bot identity, knowledge base,
@@ -2706,7 +2783,7 @@ export interface CallOpenAiCompatibleParams {
 
 export async function callOpenAiCompatibleApi(params: CallOpenAiCompatibleParams): Promise<ProviderStepResult | null> {
   const { providerName, baseUrl, apiKey, candidateModels, systemInstruction, turns, toolSet, extraHeaders, state } = params
-  const deadline = AbortSignal.timeout(FALLBACK_TIMEOUT_MS)
+  const deadline = state?.replyCorrectionDeadline ?? AbortSignal.timeout(FALLBACK_TIMEOUT_MS)
 
   for (const model of candidateModels) {
     try {

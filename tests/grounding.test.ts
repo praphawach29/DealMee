@@ -347,6 +347,23 @@ test('a dash between two prices is not a headcount range', () => {
   assert.equal(verdict.grounded, false)
 })
 
+test('verified baht prices keep their full decimal value', () => {
+  const evidenceTexts = ['ราคา 1,249.50 บาท', 'ค่าส่ง ฿9.50']
+  for (const draft of ['ราคา 1,249.50 บาทค่ะ', 'ราคา ฿1,249.5 ค่ะ', 'ค่าส่ง 9.50 บาทค่ะ', 'ค่าส่ง ฿9.50 ค่ะ']) {
+    const verdict = check(draft, { chunks: [], evidenceTexts })
+    assert.equal(verdict.shouldHandoff, false, draft)
+    assert.equal(verdict.text, draft)
+  }
+})
+
+test('a wrong baht price is rejected even when only the fraction changes', () => {
+  const evidenceTexts = ['ราคา 1,249.50 บาท', 'ค่าส่ง ฿9.50']
+  for (const draft of ['ราคา 1,249 บาทค่ะ', 'ราคา 1,249.05 บาทค่ะ', 'ราคา 249.50 บาทค่ะ', 'ค่าส่ง ฿9 ค่ะ', 'ค่าส่ง ฿9.05 ค่ะ']) {
+    const verdict = check(draft, { chunks: [], evidenceTexts })
+    assert.equal(verdict.text, GROUNDING_HANDOFF.th, draft)
+  }
+})
+
 test('a wrong price beside a real headcount is still caught', () => {
   const verdict = check('11 คน เดือนละ 550 บาทค่ะ', { chunks: pricing, customerMessage: '11 คน' })
   assert.equal(verdict.grounded, false)

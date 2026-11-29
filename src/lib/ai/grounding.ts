@@ -11,6 +11,8 @@
  * customer sees the text.
  */
 
+import type { CatalogFact } from './catalogSnapshot'
+
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 const CITE_RE = /\[\[cite:([^\]]*)\]\]/gi
 const CHUNK_BLOCK_RE = /\[chunk_id:\s*([0-9a-f-]{36})\s*\|[^\]]*\]\n?([\s\S]*?)(?=\n\[chunk_id:|$)/gi
@@ -18,7 +20,7 @@ const CHUNK_BLOCK_RE = /\[chunk_id:\s*([0-9a-f-]{36})\s*\|[^\]]*\]\n?([\s\S]*?)(
 const FACT_CUE = /ราคา|บาท|฿|baht|\bprice\b|สต็อก|สต๊อก|คงเหลือ|เหลือ\s*\d|ของหมด|สินค้าหมด|พร้อมส่ง|in stock|out of stock|จัดส่ง|ค่าส่ง|ส่งฟรี|ค่าจัดส่ง|shipping|delivery|นโยบาย|รับประกัน|คืนสินค้า|เปลี่ยนสินค้า|warranty|refund|เปิดทำการ|เวลาทำการ|เปิดทุก|ปิดทุก|เวลาเปิด|business hours|\d{1,2}[:.]\d{2}|พร้อมเพย์|promptpay|เลขบัญชี|ธนาคาร|เก็บเงินปลายทาง|เก็บปลายทาง|\bcod\b|โปรโมชั่น|ส่วนลด|แถม|discount|ของแท้|ไซส์|สเปก|รหัสสินค้า|\bsku\b|จองเรียบร้อย|รับออเดอร์แล้ว|เลขที่ออเดอร์|เลขที่จอง/i
 
 const OPEN_QUESTION = /[?？]\s*$|(ไหม|มั้ย|หรือยัง|เท่าไหร่|กี่โมง|ดีคะ|ดีครับ)\s*$/
-const CONCRETE = /ส่งฟรี|จัดส่งฟรี|ฟรีค่าส่ง|รับประกัน|เก็บเงินปลายทาง|เก็บปลายทาง|ของแท้|ของหมด|สินค้าหมด|เปิดทุก|พร้อมเพย์|promptpay|\d[\d,.]*\s*(?:บาท|฿|%|ปี|เดือน|วัน|ชั่วโมง|ชม|ชิ้น)|\d{1,2}[:.]\d{2}|จองเรียบร้อย|รับออเดอร์แล้ว|เลขที่ออเดอร์|เลขที่จอง/i
+const CONCRETE = /ส่งฟรี|จัดส่งฟรี|ฟรีค่าส่ง|รับประกัน|เก็บเงินปลายทาง|เก็บปลายทาง|ของแท้|ของหมด|สินค้าหมด|เปิดทุก|พร้อมเพย์|promptpay|฿\s*[\d๐-๙]|\d[\d,.]*\s*(?:บาท|฿|%|ปี|เดือน|วัน|ชั่วโมง|ชม|ชิ้น)|\d{1,2}[:.]\d{2}|จองเรียบร้อย|รับออเดอร์แล้ว|เลขที่ออเดอร์|เลขที่จอง/i
 
 const UNKNOWN_REPLY = /ไม่ทราบ|ไม่มีข้อมูล|ไม่พบข้อมูล|ให้แอดมิน|แอดมินช่วย|ไม่แน่ใจ|i don't have|don't know|not sure/i
 
@@ -92,6 +94,8 @@ export interface GroundingVerdict {
   question: string
   /** The draft sentences that had no support, when the reply was replaced. */
   unsupported?: string[]
+  /** Factual sentences the check accepted. */
+  supported?: string[]
 }
 
 export interface GapExisting {
@@ -170,6 +174,7 @@ export function checkGrounding(input: GroundingInput): GroundingVerdict {
 
   const asked = normalize(input.customerMessage || '')
   const unsupported = factSentences.filter((sentence) => !sentenceSupported(sentence, evidence, input.codEnabled, asked))
+  const supported = factSentences.filter((sentence) => !unsupported.includes(sentence))
   if (unsupported.length === 0) {
     return {
       ...base,
@@ -179,6 +184,7 @@ export function checkGrounding(input: GroundingInput): GroundingVerdict {
       shouldHandoff: false,
       shouldLog: false,
       reason: 'grounded',
+      supported,
     }
   }
 
@@ -191,6 +197,7 @@ export function checkGrounding(input: GroundingInput): GroundingVerdict {
     shouldLog: true,
     reason: invented ? 'invented_citation' : 'unsupported_shop_fact',
     unsupported,
+    supported,
   }
 }
 
@@ -233,6 +240,75 @@ function isShopFactSentence(sentence: string): boolean {
   if (!FACT_CUE.test(sentence)) return false
   if (OPEN_QUESTION.test(sentence) && !CONCRETE.test(sentence)) return false
   return true
+}
+
+/**
+ * A corrected reply must not borrow a price from a different catalog item.
+ * Use the named item in each claim, or the customer's item when it is unambiguous.
+ */
+export function catalogPriceClaimsSupported(
+  sentences: string[],
+  customerMessage: string,
+  catalog: Pick<CatalogFact, 'name' | 'price'>[],
+): boolean {
+  const products = catalog.map(({ name, price }) => ({ name: normalize(name), price }))
+  const question = normalize(customerMessage)
+  const asked = products.filter(({ name }) => name && question.includes(name))
+  return sentences.every((sentence) => {
+    const text = normalize(sentence)
+    // These amounts come from shipping, booking, promotions or an order tool, not the item price.
+    if (/ค่าส่ง|ค่าจัดส่ง|ยอดรวม|ยอดสุทธิ|ค่ามัดจำ|ส่วนลด|shipping|deposit|discount|\btotal\b/i.test(text)) return true
+    const amounts = extractClaims(text).filter(({ unit }) => unit === 'บาท' || unit === '฿' || unit === 'baht')
+    if (!amounts.length) return true
+    const named = products.filter(({ name }) => name && text.includes(name))
+    const applicable = named.length ? named : asked
+    if (!applicable.length) return true
+    return amounts.every(({ digits }) => applicable.every(({ price }) => price === Number(digits)))
+  })
+}
+
+/** A changed value in the same statement ties a correction to the rejected fact. */
+export function coversRejectedFacts(rejected: string[], verified: string[], alreadyVerified: string[]): boolean {
+  const pattern = (sentence: string) => normalize(sentence).replace(/\d+(?:\.\d+)?/g, '#')
+  const corrected = new Set(verified.filter((sentence) => !alreadyVerified.includes(sentence)).map(pattern))
+  return rejected.every((sentence) => corrected.has(pattern(sentence)))
+}
+
+/** Correct only a direct, single-item price statement whose catalog item is unique. */
+function directCatalogPrice(sentence: string, catalog: Pick<CatalogFact, 'name' | 'price'>[]) {
+  const claim = /^((.+?)\s*(?:ราคาคือ|ราคา|price\s+is)\s*(฿\s*)?)([0-9๐-๙][0-9๐-๙,]*(?:\.[0-9๐-๙]+)?)(\s*(บาท|฿|baht)?\s*(?:นะคะ|นะครับ|ค่ะ|ครับ)?[.!]?)$/i.exec(sentence)
+  if (!claim) return null
+  const [, prefix, item, symbol, amount, end, unit] = claim
+  if (!symbol && !unit) return null
+  const itemName = normalize(item)
+  const items = catalog.filter(({ name }) => normalize(name) === itemName)
+  if (items.length !== 1 || !Number.isFinite(items[0].price) || items[0].price < 0) return null
+  return { prefix, amount: Number(normalize(amount)), end, price: items[0].price }
+}
+
+export function correctCatalogPriceDraft(
+  draft: string,
+  rejected: string[],
+  catalog: Pick<CatalogFact, 'name' | 'price'>[],
+): string | null {
+  for (const sentence of rejected) {
+    const claim = directCatalogPrice(sentence, catalog)
+    if (!claim || claim.amount === claim.price) return null
+    const amount = claim.price.toLocaleString('en-US', { maximumFractionDigits: 2 })
+    draft = draft.replaceAll(sentence, claim.prefix + amount + claim.end)
+  }
+  return draft
+}
+
+export function verifiedCatalogPriceReply(
+  sentences: string[],
+  catalog: Pick<CatalogFact, 'name' | 'price'>[],
+): string {
+  const allDirectPrices = sentences.every((sentence) => {
+    const claim = directCatalogPrice(sentence, catalog)
+    return claim && claim.amount === claim.price
+  })
+  return allDirectPrices ? sentences.join('\n') : ''
 }
 
 /**
@@ -285,7 +361,8 @@ function sentenceSupported(sentence: string, evidence: string, codEnabled?: bool
   if (!codesSupported(norm, evidence)) return false
   const claims = extractClaims(norm)
   if (/ราคา|บาท|฿|baht|\bprice\b/.test(norm)) {
-    for (const match of norm.matchAll(/(?:^|[^\d])(\d{2,7})(?!\d)/g)) {
+    // Keep a decimal amount together so neither half becomes a second price.
+    for (const match of norm.matchAll(/(?<![\d.])(\d{1,7}\.\d+|\d{2,7})(?!\d|\.\d)/g)) {
       const after = norm.slice((match.index ?? 0) + match[0].length)
       if (COUNT_AFTER.test(after) || COUNT_RANGE_AFTER.test(after)) {
         // A count is a fact only in that the shop or the customer said it.
@@ -474,6 +551,9 @@ function extractClaims(sentence: string): NumberClaim[] {
     if ((digits === '1' || digits === '2') && !unit) continue
     claims.push({ digits, unit, time: null })
   }
+  for (const match of sentence.matchAll(/฿\s*(\d+(?:\.\d+)?)/g)) {
+    claims.push({ digits: match[1], unit: '฿', time: null })
+  }
   for (const match of sentence.matchAll(/(?:^|[^\d])(\d{8,})(?!\d)/g)) {
     claims.push({ digits: match[1], unit: 'account', time: null })
   }
@@ -486,9 +566,14 @@ function claimSupported(claim: NumberClaim, evidence: string): boolean {
     return evidence.includes(claim.time) || evidence.includes(alt)
   }
   if (!claim.digits) return false
+  if (claim.unit === 'บาท' || claim.unit === '฿' || claim.unit === 'baht') {
+    const [whole, fraction] = claim.digits.split('.')
+    const significantFraction = fraction?.replace(/0+$/, '')
+    const amount = significantFraction ? whole + '\\.' + significantFraction + '0*' : whole + '(?:\\.0+)?'
+    return new RegExp('(?<![\\d.])' + amount + '\\s*(?:บาท|฿|baht\\b)|฿\\s*' + amount + '(?!\\d|\\.\\d)').test(evidence)
+  }
   if (claim.unit && claim.unit !== 'account') {
-    const unit = claim.unit === '฿' ? '(?:฿|บาท)' : claim.unit
-    // Whole numbers only: "50 บาท" is not supported by "1,650 บาท" (normalised to "1650 บาท").
+    const unit = claim.unit
     const re = new RegExp(`(?<![\\d.])${escapeRegExp(claim.digits)}\\s*${unit}|${unit}\\s*${escapeRegExp(claim.digits)}(?![\\d.])`)
     return re.test(evidence)
   }

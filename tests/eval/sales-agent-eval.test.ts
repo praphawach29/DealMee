@@ -143,6 +143,109 @@ test('a greeting does not hand the chat to a human', async () => {
   }
 })
 
+test('a direct catalog price is corrected without spending a second model call', async () => {
+  const shop = shopById('fashion')
+  const evalCase = EVAL_CASES.find((item) => item.id === 'price_stock-01')!
+  let attempts = 0
+  const result = await runEvalTurn({
+    shop,
+    evalCase,
+    modelCaller: async () => {
+      attempts += 1
+      return { text: 'เสื้อยืดโอเวอร์ไซส์ราคา 399 บาทค่ะ\nเสื้อยืดโอเวอร์ไซส์คงเหลือ 12 ชิ้นค่ะ' }
+    },
+  })
+
+  assert.equal(attempts, 1)
+  assert.equal(result.text, 'เสื้อยืดโอเวอร์ไซส์ราคา 290 บาทค่ะ\nเสื้อยืดโอเวอร์ไซส์คงเหลือ 12 ชิ้นค่ะ')
+  assert.deepEqual(result.toolCalls, [])
+  assert.deepEqual(result.gaps, [])
+})
+
+test('the sales reply can request one text-only correction using the existing evidence', async () => {
+  const shop = shopById('fashion')
+  const evalCase = EVAL_CASES.find((item) => item.id === 'price_stock-01')!
+  const stock = 'เสื้อยืดโอเวอร์ไซส์คงเหลือ 12 ชิ้นค่ะ'
+  const original = ['ตอนนี้เสื้อยืดโอเวอร์ไซส์ราคา 399 บาทค่ะ', stock].join('\n')
+  const corrected = ['ตอนนี้เสื้อยืดโอเวอร์ไซส์ราคา 290 บาทค่ะ', stock].join('\n')
+  const calls: Parameters<ModelCaller>[0][] = []
+  const usage = { promptTokens: 5, completionTokens: 2, totalTokens: 7, provider: 'gemini' } as const
+  const result = await runEvalTurn({
+    shop,
+    evalCase,
+    modelCaller: async (step) => {
+      calls.push(step)
+      return { text: calls.length === 1 ? original : corrected + '\n[[review:complete]]', usage }
+    },
+  })
+
+  assert.equal(result.text, corrected)
+  assert.equal(calls.length, 2)
+  assert.deepEqual(calls[1].toolNames, [])
+  assert.match(JSON.stringify(calls[1].turns), /399/)
+  assert.deepEqual(result.toolCalls, [])
+  assert.deepEqual(result.gaps, [])
+  assert.equal(result.usage?.totalTokens, 14)
+})
+
+test('the sales reply keeps the verified price and hands off an unanswered warranty', async () => {
+  const shop = shopById('fashion')
+  const evalCase = EVAL_CASES.find((item) => item.id === 'price_stock-01')!
+  const price = 'เสื้อยืดโอเวอร์ไซส์ราคา 290 บาทค่ะ'
+  for (const reply of [
+    price + '\n[[review:partial]]',
+    price + '\n[[review:complete]]',
+    price + '\nเสื้อยืดโอเวอร์ไซส์คงเหลือ 12 ชิ้นค่ะ\n[[review:complete]]',
+    null,
+  ]) {
+    let attempts = 0
+    const result = await runEvalTurn({
+      shop,
+      evalCase: { ...evalCase, turns: [{ role: 'user', text: 'เสื้อยืดโอเวอร์ไซส์ราคาเท่าไหร่ และรับประกันไหมคะ' }] },
+      modelCaller: async () => {
+        if (++attempts === 1) return { text: price + '\nรับประกัน 5 ปีค่ะ' }
+        return reply === null ? null : { text: reply }
+      },
+    })
+
+    assert.equal(attempts, 2)
+    assert.match(result.text, /^เสื้อยืดโอเวอร์ไซส์ราคา 290 บาทค่ะ/)
+    assert.match(result.text, /ส่วนที่เหลือส่งให้แอดมินช่วยตรวจสอบแล้วค่ะ$/)
+    assert.doesNotMatch(result.text, /รับประกัน 5 ปี|review:/)
+    assert.deepEqual(result.toolCalls.map(({ name }) => name), ['request_human_agent'])
+    assert.equal(result.gaps.length, 1)
+  }
+})
+
+test('an unsafe, incomplete or tool-seeking correction still hands off once', async () => {
+  const shop = shopById('fashion')
+  const evalCase = EVAL_CASES.find((item) => item.id === 'price_stock-01')!
+  const stock = 'เสื้อยืดโอเวอร์ไซส์คงเหลือ 12 ชิ้นค่ะ'
+  const original = ['ตอนนี้เสื้อยืดโอเวอร์ไซส์ราคา 399 บาทค่ะ', stock].join('\n')
+  const corrected = ['ตอนนี้เสื้อยืดโอเวอร์ไซส์ราคา 290 บาทค่ะ', stock].join('\n')
+  const replies: Awaited<ReturnType<ModelCaller>>[] = [
+    { text: original + '\n[[review:complete]]' },
+    { text: ['ตอนนี้เสื้อยืดโอเวอร์ไซส์ราคา 450 บาทค่ะ', stock, '[[review:complete]]'].join('\n') },
+    { text: 'เสื้อยืดโอเวอร์ไซส์ราคา 290 บาทค่ะ\n[[review:complete]]' },
+    { text: corrected + '\n[[review:complete]]', truncated: true },
+    { text: corrected, toolCall: { name: 'take_order', args: {} } },
+    null,
+  ]
+  for (const reply of replies) {
+    let attempts = 0
+    const result = await runEvalTurn({
+      shop,
+      evalCase,
+      modelCaller: async () => ++attempts === 1 ? { text: original } : reply,
+    })
+
+    assert.equal(attempts, 2)
+    assert.equal(result.text, GROUNDING_HANDOFF.th)
+    assert.deepEqual(result.toolCalls.map(({ name }) => name), ['request_human_agent'])
+    assert.equal(result.gaps.length, 1)
+  }
+})
+
 test('Q&A-only mode rejects a commerce tool before it runs', async () => {
   const shop = shopById('qa')
   const evalCase = EVAL_CASES.find((item) => item.id === 'qa_only-01')

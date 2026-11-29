@@ -175,6 +175,7 @@ export async function runEvalTurn(input: {
     isPlayground: false,
     groundingChunks: input.shop.chunks.map((chunk) => ({ id: chunk.id, content: chunk.content })),
     groundingTexts: context.groundingTexts,
+    groundingCatalog: input.catalogPrefetch ? [] : input.shop.products,
     modelCaller: wrapped,
   }
   const prefetchCalls = input.catalogPrefetch ? await prefetchCatalog({
