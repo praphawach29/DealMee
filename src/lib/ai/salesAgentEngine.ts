@@ -1054,7 +1054,8 @@ async function preparePlanningState({
   if (!shadowReplay && await isOverQuota(shop, isPlayground)) {
     // Language still matters on this path: the quota notice is the one
     // message a customer gets, and the model never runs to set the tone.
-    return { quotaExceeded: true, language: detectCustomerLanguage(userQuery) }
+    const recentCustomerTexts = conversationHistory?.filter((message) => message.sender === 'user').map((message) => message.text)
+    return { quotaExceeded: true, language: detectCustomerLanguage(userQuery, recentCustomerTexts) }
   }
 
   const db = supabaseClient || engineSupabase()
@@ -1541,7 +1542,7 @@ ${historyContext}`
   }
   console.log(`[Prompt size] ${systemInstruction.length} chars: ` + Object.entries(sectionSizes).map(([k, v]) => `${k} ${v}`).join(', '))
 
-  const language = detectCustomerLanguage(userQuery)
+  const language = detectCustomerLanguage(userQuery, recentCustomerMessages)
 
   const baseExecutor = toolExecutor || realExecuteTool
   const executor = guardQaOnlyExecutor(qaOnly, shadowReplay ? createShadowExecutor(baseExecutor) : baseExecutor)

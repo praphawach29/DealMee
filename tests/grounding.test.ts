@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
+import { detectCustomerLanguage } from '../src/lib/i18n/customerMessages.ts'
 import {
   GROUNDING_HANDOFF,
   GROUNDING_RULES,
@@ -123,6 +124,23 @@ test('english handoff is used for an english customer', () => {
     chunks: [],
   })
   assert.equal(verdict.text, GROUNDING_HANDOFF.en)
+})
+
+test('a LINE image without a caption uses Thai for an unsupported OT detail', () => {
+  const verdict = check('เริ่มทำ OT เวลา 17:15 น.', {
+    language: detectCustomerLanguage(''),
+    customerMessage: '',
+    chunks: [],
+  })
+  assert.equal(verdict.shouldHandoff, true)
+  assert.equal(verdict.text, GROUNDING_HANDOFF.th)
+})
+
+test('a captionless image uses the latest customer text with a language signal', () => {
+  assert.equal(detectCustomerLanguage('', ['Hello', 'ขอวิธีออกจากโอทีค่ะ', '12345']), 'th')
+  assert.equal(detectCustomerLanguage('', ['สวัสดีค่ะ', 'I need help with overtime', '👍']), 'en')
+  assert.equal(detectCustomerLanguage('How do I stop overtime?', ['สวัสดีค่ะ']), 'en')
+  assert.equal(detectCustomerLanguage('หยุด OT ยังไงคะ', ['Hello']), 'th')
 })
 
 test('retrieved tool text yields chunk ids and content', () => {

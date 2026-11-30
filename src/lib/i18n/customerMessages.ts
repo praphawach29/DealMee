@@ -20,11 +20,12 @@ export type CustomerLanguage = 'th' | 'en'
  * Picks the language from the script the customer typed in. Deliberately not
  * a full language detector: Thai script is unambiguous, and for a Thai shop
  * anything else is far more likely to be a foreign customer reaching for
- * English than a Thai customer typing romanised Thai. Remembering a returning
- * customer's preference is a separate, later step.
+ * English than a Thai customer typing romanised Thai. A captionless image
+ * has no script to check, so use the latest customer text or default to Thai.
  */
-export function detectCustomerLanguage(text: string): CustomerLanguage {
-  return /[฀-๿]/.test(text) ? 'th' : 'en'
+export function detectCustomerLanguage(text: string, recentCustomerTexts: readonly string[] = []): CustomerLanguage {
+  const sample = text.trim() || recentCustomerTexts.findLast((message) => /\p{L}/u.test(message || ''))
+  return !sample || /[฀-๿]/.test(sample) ? 'th' : 'en'
 }
 
 type Catalog = Record<CustomerLanguage, string>
