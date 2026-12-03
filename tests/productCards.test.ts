@@ -6,6 +6,7 @@ import {
   isKeywordProductQuery,
   isProductCardSuppressed,
   mergeProductCards,
+  productsNamedInReply,
   resolveChannelProductCards,
   selectKeywordCarouselProducts,
   toProductCards,
@@ -152,4 +153,19 @@ test('the live product handlers are the only ones and both channels share the se
   assert.doesNotMatch(messenger, /isExplicitProductQuery/)
   assert.match(line, /resolveChannelProductCards/)
   assert.match(messenger, /resolveChannelProductCards/)
+})
+
+// 3 Dec 2026 model comparison: Flash-Lite answered "ยีนขาม้า" from the catalog in the prompt
+// without search_products, so no card was sent. The customer's nickname never matches the
+// product name, but the reply names the product exactly.
+test('cards come from the products the reply names, in the order it names them', () => {
+  const jeans = { id: 'p-jeans', name: 'กางเกงยีนส์ขาม้า', price: 590, image_url: 'https://example.com/j.jpg' }
+  const bottle = { id: 'p-bottle', name: 'กระบอกน้ำสแตนเลส', price: 320 }
+  const catalog = [shirt, jeans, bottle]
+  const reply = 'กระบอกน้ำสแตนเลส ใบละ 320 บาท และกางเกงยีนส์ขาม้า ราคา 590 บาทค่ะ'
+  assert.deepEqual(productsNamedInReply(reply, catalog).map((card) => card.id), ['p-bottle', 'p-jeans'])
+  assert.deepEqual(productsNamedInReply('ร้านเปิด 10 โมงค่ะ', catalog), [])
+  assert.deepEqual(productsNamedInReply('', catalog), [])
+  // A short name inside a longer word is not a mention
+  assert.deepEqual(productsNamedInReply('กางเกงยีนส์ขาม้า 590 บาทค่ะ', [{ id: 'p-k', name: 'กา', price: 1 }]), [])
 })
