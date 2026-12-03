@@ -25,7 +25,7 @@ import { getCurrentPeriod } from '@/lib/billing/usage'
 import { getCustomerProfileSummary, formatCustomerProfileContext, isVipProfile } from '@/lib/customerMemory'
 import { getGeminiPromptCache, dropGeminiPromptCache } from '@/lib/ai/geminiCache'
 import { executeTool as realExecuteTool, type ToolExecutor, type ToolExecutionContext, type CustomerMessage } from '@/lib/ai/toolDispatcher'
-import { mergeProductCards, isKeywordProductQuery } from '@/lib/ai/productCards'
+import { mergeProductCards, isKeywordProductQuery, productsNamedInReply } from '@/lib/ai/productCards'
 import { t, detectCustomerLanguage, type CustomerLanguage } from '@/lib/i18n/customerMessages'
 import {
   formatSalesStagePromptContext,
@@ -44,7 +44,7 @@ import { QA_ONLY_PROMPT, qaToolAllowed, formatQaCatalogContext } from '@/lib/ai/
 import { buildKnowledgeQuery } from '@/lib/ai/knowledgeQuery'
 import { codCloseExample, codObjectionLine, codPaymentInfoLine, codPaymentRule, shopCodEnabled } from '@/lib/ai/codPolicy'
 import { shopSkillsRetrievalEnabled } from '@/lib/ai/shopSkillsRollout'
-import { greetingOnlyReply, shouldBlockGreetingHandoff } from '@/lib/ai/handoffGuard'
+import { greetingOnlyReply, promisesHumanFollowUp, shouldBlockGreetingHandoff } from '@/lib/ai/handoffGuard'
 import { orderPaymentLabel } from '@/lib/orders/paymentState'
 
 // Created on first use so tests can import the planning loop without a database.
@@ -302,6 +302,8 @@ export interface PlanningState {
   toolCallsExecuted: AgentToolCall[]
   scheduledMessages: { delayMs: number; message: CustomerMessage; productName?: string; reason?: string }[]
   productsData?: any[]
+  /** Catalog rows (with images) for cards when the reply names products without a catalog tool */
+  cardCatalog?: any[]
   lastProviderError?: string
   isPlayground?: boolean
   /** The shop runs on its own AI key only (no platform fallback) */
@@ -1096,7 +1098,7 @@ async function preparePlanningState({
   if (features.product_recommend !== false) {
     const { data: products } = await db
       .from('products')
-      .select('id, name, price, stock, category, description')
+      .select('id, name, price, stock, category, description, image_url')
       .eq('shop_id', shop.id)
       .limit(30)
 
@@ -1598,6 +1600,7 @@ ${historyContext}`
       shadowReplay: Boolean(shadowReplay),
       maxSteps: shadowReplay ? (shadowReplay.maxSteps ?? 3) : undefined,
       groundingChunks: loadedKnowledge.chunks.map((chunk) => ({ id: chunk.id, content: chunk.content })),
+      cardCatalog: catalogProducts,
       groundingCatalog: catalogProducts
         .filter(({ name, price }) => typeof name === 'string' && price != null && Number.isFinite(Number(price)))
         .map(({ id, name, price }) => ({ id, name, price: Number(price) })),
@@ -2084,13 +2087,27 @@ async function applyGrounding(state: PlanningState, finalText: string): Promise<
       reason: verdict.reason,
     })
   }
+  let reply = verdict.text
   if (correction && !correction.complete) {
     const followUp = input.language === 'en'
       ? handedOff ? 'The team will help check the remaining details.' : 'I can only confirm the details above for now.'
       : handedOff ? 'ส่วนที่เหลือส่งให้แอดมินช่วยตรวจสอบแล้วค่ะ' : 'ตอนนี้ยืนยันได้เฉพาะรายละเอียดข้างต้นค่ะ'
-    return [correction.verdict.text, followUp].join('\n\n')
+    reply = [correction.verdict.text, followUp].join('\n\n')
   }
-  return verdict.text
+  // The reply told the customer a person will follow up but no tool told a person.
+  // 3 Dec 2026: upset customers were promised "แอดมินจะตรวจสอบให้" and nobody was alerted.
+  if (!handedOff && promisesHumanFollowUp(reply)) {
+    try {
+      await state.executor('request_human_agent', {
+        reason: `บอทแจ้งลูกค้าว่าแอดมินจะช่วยดูต่อ: ${customerMessage.slice(0, 180)}`,
+        urgency: 'normal',
+      }, state.toolCtx)
+      state.toolCallsExecuted.push({ name: 'request_human_agent', args: { reason: 'promised_follow_up' } })
+    } catch (err) {
+      console.error('[handoff] promised follow-up handoff failed:', err instanceof Error ? err.message : err)
+    }
+  }
+  return reply
 }
 
 async function finalizeAgentResult(state: PlanningState, finalText: string): Promise<AgentResult> {
@@ -2130,6 +2147,14 @@ async function finalizeAgentResult(state: PlanningState, finalText: string): Pro
     hasPendingOrder: state.toolCallsExecuted.some((t) => t.name === 'send_payment_qr'),
     hasCompletedOrder: state.toolCallsExecuted.some((t) => t.name === 'take_order' || t.name === 'book_appointment'),
   })
+
+  // A reply written from the catalog in the prompt still gets the cards of the products it
+  // names. Not for a hand-off: a complaint about an item is not a sales carousel.
+  if (!state.productsData?.length && state.cardCatalog?.length &&
+      !state.toolCallsExecuted.some((call) => call.name === 'request_human_agent')) {
+    const named = productsNamedInReply(customerText, state.cardCatalog)
+    if (named.length) state.productsData = named
+  }
 
   return {
     text: customerText,

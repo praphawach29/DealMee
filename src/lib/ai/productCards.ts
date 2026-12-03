@@ -80,6 +80,23 @@ export function mergeProductCards(
   return merged
 }
 
+/**
+ * Catalog products the reply names in full, in the order the reply names them.
+ * The fallback for a reply written from the catalog in the prompt without
+ * search_products: the customer's nickname ("ยีนขาม้า") never matches the
+ * product name, but the bot's reply uses the exact name ("กางเกงยีนส์ขาม้า").
+ */
+export function productsNamedInReply(reply: string | null | undefined, catalog: unknown[] | null | undefined): ProductCard[] {
+  const text = String(reply || '').toLowerCase().replace(/\s+/g, ' ')
+  if (!text) return []
+  return toProductCards(catalog)
+    .map((card) => ({ card, at: card.name.length >= 3 ? text.indexOf(card.name.toLowerCase().replace(/\s+/g, ' ')) : -1 }))
+    .filter(({ at }) => at >= 0)
+    .sort((a, b) => a.at - b.at)
+    .map(({ card }) => card)
+    .slice(0, PRODUCT_CAROUSEL_LIMIT)
+}
+
 export function isKeywordProductQuery(userText: string | null | undefined): boolean {
   const raw = String(userText || '').toLowerCase().trim()
   if (!raw) return false

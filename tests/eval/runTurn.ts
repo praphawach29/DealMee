@@ -33,6 +33,7 @@ export interface TurnResult {
   gaps: Record<string, unknown>[]
   offeredTools: string[]
   usage?: AgentUsage
+  productsData?: unknown[]
   latencyMs: number
 }
 
@@ -176,6 +177,7 @@ export async function runEvalTurn(input: {
     groundingChunks: input.shop.chunks.map((chunk) => ({ id: chunk.id, content: chunk.content })),
     groundingTexts: context.groundingTexts,
     groundingCatalog: input.catalogPrefetch ? [] : input.shop.products,
+    cardCatalog: input.catalogPrefetch ? [] : input.shop.products,
     modelCaller: wrapped,
   }
   const prefetchCalls = input.catalogPrefetch ? await prefetchCatalog({
@@ -214,6 +216,7 @@ export async function runEvalTurn(input: {
     gaps: gaps.gaps,
     offeredTools,
     usage: result.usage,
+    productsData: result.productsData,
     latencyMs,
   }
 }
