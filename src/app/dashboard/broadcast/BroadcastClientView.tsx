@@ -305,7 +305,7 @@ export default function BroadcastClientView({
                   type="text"
                   value={title}
                   onChange={(e) => setTitle(e.target.value)}
-                  placeholder="เช่น โปรโมชันลดพิเศษ 20% เฉพาะลูกค้า CheckMee ต้อนรับสิ้นเดือน"
+                  placeholder="เช่น โปรโมชันลดพิเศษ 20% สำหรับลูกค้าเก่า ต้อนรับสิ้นเดือน"
                   className="w-full px-3 py-2 border border-outline-variant rounded-xl bg-surface text-on-surface outline-none focus:border-electric-blue"
                   required
                 />
