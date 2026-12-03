@@ -2869,6 +2869,30 @@ export interface CallOpenAiCompatibleParams {
   state?: PlanningState
 }
 
+/**
+ * Output-length parameters by model. gpt-5 and later reject max_tokens with a 400 and want
+ * max_completion_tokens; reasoning is off for chat replies. 4 Dec 2026: gpt-6-luna failed
+ * every call because only gpt-5* got the new parameters.
+ */
+export function openAiTokenParams(model: string, maxTokens: number): Record<string, unknown> {
+  return /^gpt-(?:[5-9]|\d{2,})/.test(model)
+    ? { max_completion_tokens: maxTokens, reasoning_effort: 'none' }
+    : { max_tokens: maxTokens }
+}
+
+/** Token usage from an OpenAI-compatible response, with the cached share of the prompt. */
+export function openAiUsage(usageData: any): AgentUsage | undefined {
+  if (!usageData) return undefined
+  const cached = Number(usageData.prompt_tokens_details?.cached_tokens || 0)
+  return {
+    promptTokens: usageData.prompt_tokens || 0,
+    completionTokens: usageData.completion_tokens || 0,
+    totalTokens: usageData.total_tokens || 0,
+    provider: 'openai',
+    ...(cached > 0 ? { cacheReadTokens: cached } : {}),
+  }
+}
+
 export async function callOpenAiCompatibleApi(params: CallOpenAiCompatibleParams): Promise<ProviderStepResult | null> {
   const { providerName, baseUrl, apiKey, candidateModels, systemInstruction, turns, toolSet, extraHeaders, state } = params
   const deadline = state?.replyCorrectionDeadline ?? AbortSignal.timeout(FALLBACK_TIMEOUT_MS)
@@ -2887,9 +2911,7 @@ export async function callOpenAiCompatibleApi(params: CallOpenAiCompatibleParams
           model,
           messages: buildOpenAiMessages(systemInstruction, turns),
           ...(toolSet.length > 0 ? { tools: toOpenAITools(toolSet), tool_choice: 'auto' } : {}),
-          ...(/^gpt-5/.test(model)
-            ? { max_completion_tokens: MAX_OUTPUT_TOKENS, reasoning_effort: 'none' }
-            : { max_tokens: MAX_OUTPUT_TOKENS }),
+          ...openAiTokenParams(model, MAX_OUTPUT_TOKENS),
         }),
       })
 
@@ -2932,15 +2954,7 @@ export async function callOpenAiCompatibleApi(params: CallOpenAiCompatibleParams
         continue
       }
 
-      const usageData = data.usage
-      const usage: AgentUsage | undefined = usageData
-        ? {
-            promptTokens: usageData.prompt_tokens || 0,
-            completionTokens: usageData.completion_tokens || 0,
-            totalTokens: usageData.total_tokens || 0,
-            provider: 'openai',
-          }
-        : undefined
+      const usage = openAiUsage(data.usage)
 
       const truncated = data.choices?.[0]?.finish_reason === 'length'
       if (truncated) {
