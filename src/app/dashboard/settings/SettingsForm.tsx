@@ -204,7 +204,6 @@ export default function SettingsForm({ shop, onNavigateToChannels }: SettingsFor
 
         {/* Managed AI Engine Architecture (Locked Enterprise Standard) */}
         <div className="space-y-3 pt-3 border-t border-outline-variant/30">
-          <input type="hidden" name="ai_model" value="gemini-3.8-flash" />
           <div className="flex items-center justify-between">
             <label className="block text-xs sm:text-sm font-bold text-on-surface font-label-md flex items-center gap-1.5">
               <Sparkles className="w-4 h-4 text-electric-blue" />

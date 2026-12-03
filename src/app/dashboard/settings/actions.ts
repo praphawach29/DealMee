@@ -41,7 +41,7 @@ export async function updateBotSettings(formData: FormData) {
   const updateData: Record<string, unknown> = {
     updated_at: new Date().toISOString(),
   }
-  for (const key of ['name', 'bot_name', 'description', 'personality', 'greeting_message', 'system_prompt', 'ai_model']) {
+  for (const key of ['name', 'bot_name', 'description', 'personality', 'greeting_message', 'system_prompt']) {
     if (formData.has(key)) updateData[key] = text(key)
   }
 
