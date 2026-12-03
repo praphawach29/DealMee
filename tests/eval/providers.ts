@@ -1,8 +1,9 @@
 import type { AgentToolName, ModelCaller, PlanningTurn } from '../../src/lib/ai/salesAgentEngine.ts'
+import { claudeRequestBody, openAiTokenParams } from '../../src/lib/ai/salesAgentEngine.ts'
 import { judgeReplyWithCaller, type JudgeVerdict } from '../../src/lib/ai/replyJudge.ts'
 import { createOllamaCaller, ollamaConfigFromEnv } from '../../src/lib/ai/providers/ollama.ts'
 
-export type EvalProviderName = 'gemini' | 'openrouter' | 'ollama'
+export type EvalProviderName = 'gemini' | 'openrouter' | 'openai' | 'anthropic' | 'ollama'
 
 export interface ToolDeclaration {
   name: string
@@ -18,21 +19,49 @@ export interface ProviderUsage {
 const DEFAULT_MODELS: Record<EvalProviderName, string> = {
   gemini: 'gemini-2.5-flash',
   openrouter: 'google/gemini-2.5-flash',
+  openai: 'gpt-6-luna',
+  anthropic: 'claude-haiku-5-5',
   ollama: 'qwen3:4b',
 }
 
 export function providerFromEnv(): { provider: EvalProviderName; model: string; apiKey: string } {
   const raw = (process.env.EVAL_PROVIDER || 'gemini').toLowerCase()
-  if (raw !== 'gemini' && raw !== 'openrouter' && raw !== 'ollama') {
-    throw new Error(`EVAL_PROVIDER must be gemini, openrouter or ollama, got ${raw}`)
+  if (raw !== 'gemini' && raw !== 'openrouter' && raw !== 'openai' && raw !== 'anthropic' && raw !== 'ollama') {
+    throw new Error(`EVAL_PROVIDER must be gemini, openrouter, openai, anthropic or ollama, got ${raw}`)
   }
   if (raw === 'ollama') return { provider: raw, model: ollamaConfigFromEnv().model, apiKey: '' }
   const provider = raw
   const model = process.env.EVAL_MODEL?.trim() || DEFAULT_MODELS[provider]
   const apiKey = provider === 'gemini'
     ? (process.env.GEMINI_API_KEY || process.env.GEMINI_KEY || '').trim()
-    : (process.env.OPENROUTER_API_KEY || '').trim()
+    : provider === 'openai'
+      ? (process.env.OPENAI_API_KEY || '').trim()
+      : provider === 'anthropic'
+        ? (process.env.CLAUDE_API_KEY || process.env.ANTHROPIC_API_KEY || '').trim()
+        : (process.env.OPENROUTER_API_KEY || '').trim()
   return { provider, model, apiKey }
+}
+
+/**
+ * Request body for an OpenAI-compatible chat completion. OpenAI's own gpt-5+ models take
+ * the engine's parameters (openAiTokenParams) and reject a custom temperature; OpenRouter
+ * keeps the body it always had.
+ */
+export function chatCompletionsBody(
+  provider: 'openai' | 'openrouter',
+  model: string,
+  messages: unknown[],
+  tools: unknown[],
+): Record<string, unknown> {
+  const params = provider === 'openai' ? openAiTokenParams(model, 1024) : {}
+  const newModel = 'max_completion_tokens' in params
+  return {
+    model,
+    ...(newModel ? {} : { temperature: 0.2 }),
+    ...params,
+    messages,
+    ...(tools.length > 0 ? { tools } : {}),
+  }
 }
 
 function geminiDeclarations(tools: ToolDeclaration[]) {
@@ -160,6 +189,31 @@ export function geminiStep(parts: GeminiPart[], step: number): {
   return { text: text.trim(), ...(toolCall ? { toolCall } : {}) }
 }
 
+/** Reply text, first tool call and usage of one Messages API response (thinking blocks skipped). */
+export function claudeStep(data: any): {
+  text: string
+  toolCall?: { name: AgentToolName; args: Record<string, unknown>; id: string }
+  usage: { promptTokens: number; completionTokens: number; cacheReadTokens: number }
+} {
+  let text = ''
+  let toolCall: { name: AgentToolName; args: Record<string, unknown>; id: string } | undefined
+  for (const block of data?.content || []) {
+    if (block.type === 'text') text += block.text
+    if (block.type === 'tool_use' && !toolCall) toolCall = { name: block.name, args: block.input || {}, id: block.id }
+  }
+  const usage = data?.usage || {}
+  const cacheReadTokens = usage.cache_read_input_tokens || 0
+  return {
+    text: text.trim(),
+    ...(toolCall ? { toolCall } : {}),
+    usage: {
+      promptTokens: (usage.input_tokens || 0) + cacheReadTokens + (usage.cache_creation_input_tokens || 0),
+      completionTokens: usage.output_tokens || 0,
+      cacheReadTokens,
+    },
+  }
+}
+
 export function createLiveCaller(input: {
   provider: EvalProviderName
   model: string
@@ -179,6 +233,38 @@ export function createLiveCaller(input: {
   }
   return async (step) => {
     const selected = input.tools.filter((tool) => step.toolNames.includes(tool.name))
+    if (input.provider === 'anthropic') {
+      // The engine's own request body (claudeRequestBody), so the eval tests what production sends
+      const response = await fetch('https://api.anthropic.com/v1/messages', {
+        method: 'POST',
+        signal: AbortSignal.timeout(45_000),
+        headers: { 'Content-Type': 'application/json', 'x-api-key': input.apiKey, 'anthropic-version': '2023-06-01' },
+        body: JSON.stringify(claudeRequestBody({
+          model: input.model,
+          staticSystemPrompt: step.systemInstruction,
+          dynamicSystemPrompt: '',
+          turns: step.turns,
+          toolSet: selected as never,
+          maxTokens: 1024,
+        })),
+      })
+      const data = JSON.parse(await readBody(response))
+      const parsed = claudeStep(data)
+      input.usage.promptTokens += parsed.usage.promptTokens
+      input.usage.completionTokens += parsed.usage.completionTokens
+      if (!parsed.text && !parsed.toolCall) throw new Error(`Claude returned no text or tool call (stop_reason ${data.stop_reason})`)
+      return {
+        text: parsed.text,
+        toolCall: parsed.toolCall,
+        usage: {
+          promptTokens: parsed.usage.promptTokens,
+          completionTokens: parsed.usage.completionTokens,
+          totalTokens: parsed.usage.promptTokens + parsed.usage.completionTokens,
+          provider: 'claude',
+          cacheReadTokens: parsed.usage.cacheReadTokens,
+        },
+      }
+    }
     if (input.provider === 'gemini') {
       const response = await fetch(
         `https://generativelanguage.googleapis.com/v1beta/models/${input.model}:generateContent?key=${encodeURIComponent(input.apiKey)}`,
@@ -216,19 +302,22 @@ export function createLiveCaller(input: {
       }
     }
 
-    const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+    const url = input.provider === 'openai'
+      ? 'https://api.openai.com/v1/chat/completions'
+      : 'https://openrouter.ai/api/v1/chat/completions'
+    const response = await fetch(url, {
       method: 'POST',
       signal: AbortSignal.timeout(25_000),
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${input.apiKey}`,
       },
-      body: JSON.stringify({
-        model: input.model,
-        temperature: 0.2,
-        messages: openRouterMessages(step.systemInstruction, step.turns),
-        ...(selected.length > 0 ? { tools: openRouterTools(selected) } : {}),
-      }),
+      body: JSON.stringify(chatCompletionsBody(
+        input.provider === 'openai' ? 'openai' : 'openrouter',
+        input.model,
+        openRouterMessages(step.systemInstruction, step.turns),
+        selected.length > 0 ? openRouterTools(selected) : [],
+      )),
     })
     const data = JSON.parse(await readBody(response))
     const usage = data.usage || {}
@@ -245,7 +334,7 @@ export function createLiveCaller(input: {
       }
     }
     const text = typeof message.content === 'string' ? message.content : ''
-    if (!text && !call) throw new Error('OpenRouter returned an empty choice')
+    if (!text && !call) throw new Error(`${input.provider === 'openai' ? 'OpenAI' : 'OpenRouter'} returned an empty choice${data.error?.message ? `: ${data.error.message}` : ''}`)
     return {
       text: text.trim(),
       toolCall: call?.function?.name
