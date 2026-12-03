@@ -42,3 +42,14 @@ test('prompt context includes guardrail and respects size cap', () => {
   assert.ok(context.length <= 4000)
   assert.throws(() => formatShopSkillsPromptContext([baseSkill], 180), /budget/)
 })
+
+test("a shop's own trial wording reaches the prompt as written", () => {
+  // 3 Dec 2026: every shop's "ทดลองใช้..." was rewritten to CheckMee's
+  // free-forever plan, so a gym offering a 7-day trial was misquoted.
+  const gym = { ...baseSkill, skill_type: 'rule' as const, knowledge_body: null, instruction: 'ทดลองใช้ฟรี 7 วัน สมัครหน้าเคาน์เตอร์' }
+  const trial = { ...baseSkill, id: 'skill-2', skill_type: 'rule' as const, knowledge_body: null, instruction: 'ทดลองใช้ฟรี 14 วัน' }
+  const context = formatShopSkillsPromptContext([gym, trial], 4000)
+  assert.match(context, /แนวทาง: ทดลองใช้ฟรี 7 วัน สมัครหน้าเคาน์เตอร์/)
+  assert.match(context, /แนวทาง: ทดลองใช้ฟรี 14 วัน/)
+  assert.doesNotMatch(context, /ฟรีตลอดชีพ|ไม่เกิน 10 คน/)
+})
