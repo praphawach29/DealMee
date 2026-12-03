@@ -13,6 +13,10 @@ export interface CaseReport {
   promptTokens: number
   completionTokens: number
   totalTokens: number
+  /** With Lite routing: the model of each step, and the Lite share of the tokens above */
+  modelsUsed?: string[]
+  litePromptTokens?: number
+  liteCompletionTokens?: number
   toolCalls: string[]
   systemToolCalls?: string[]
   modelToolCalls?: string[]

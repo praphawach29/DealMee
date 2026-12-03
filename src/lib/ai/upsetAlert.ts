@@ -9,9 +9,36 @@ import {
   upsetRequestBody,
   worthChecking,
 } from '@/lib/ai/upsetSignal'
+import { looksUpset } from '@/lib/ai/modelRouter'
 
 const TYPESAFE_URL = 'https://api.typesafe.ai/v1/systemone'
 const TIMEOUT_MS = 5000
+/** The answer waits on this one, so it gets less time than the alert */
+const ROUTING_TIMEOUT_MS = 2500
+
+/**
+ * Whether the reply model should treat this message as upset (see modelRouter.ts).
+ * TypeSafe when its key is set; the Thai keyword check otherwise. null when TypeSafe
+ * failed, so the caller can pick the safer model.
+ */
+export async function upsetForRouting(message: string, shopName?: string | null): Promise<boolean | null> {
+  if (!worthChecking(message)) return false
+  const key = await platformSecret('TYPESAFE_API_KEY')
+  if (!key) return looksUpset(message)
+  try {
+    const res = await fetch(TYPESAFE_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
+      body: JSON.stringify(upsetRequestBody(message, shopName)),
+      signal: AbortSignal.timeout(ROUTING_TIMEOUT_MS),
+    })
+    if (!res.ok) return null
+    const p = upsetProbability(await res.json())
+    return p === null ? null : p >= UPSET_THRESHOLD
+  } catch {
+    return null
+  }
+}
 
 /**
  * Alerts the shop admin on LINE when a customer message reads as upset (see upsetSignal.ts).
