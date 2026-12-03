@@ -2647,6 +2647,42 @@ async function callGeminiApi(
  * tool_use block) is echoed back exactly as received, then a new user
  * message carries ONLY a tool_result block referencing that tool_use's id.
  */
+/**
+ * Thinking off (or as low as the model allows) for a chat reply: on Claude 5.x models it is on
+ * by default, billed as output and adds latency. Each model accepts a different setting and
+ * the wrong one is a 400 - Haiku 5.5, Sonnet 5 and Opus 5 take "disabled", Sonnet 5.5 takes
+ * "between_tools", Opus 5.5 and Fable cannot turn it off, so they get low effort. Older
+ * models do not think unless asked.
+ */
+export function claudeThinkingParams(model: string): Record<string, unknown> {
+  if (/^claude-sonnet-5-5/.test(model)) return { thinking: { type: 'between_tools' } }
+  if (/^claude-(?:opus-5-5|fable-|mythos-)/.test(model)) return { output_config: { effort: 'low' } }
+  if (/^claude-(?:haiku-5-5|sonnet-5|opus-5)(?:$|[^-\d])/.test(model)) return { thinking: { type: 'disabled' } }
+  return {}
+}
+
+/** The Messages API body: the per-shop prompt cached, the per-customer part after it. */
+export function claudeRequestBody(input: {
+  model: string
+  staticSystemPrompt: string
+  dynamicSystemPrompt: string
+  turns: PlanningTurn[]
+  toolSet: typeof MASTER_TOOLS
+  maxTokens: number
+}): Record<string, unknown> {
+  return {
+    model: input.model,
+    max_tokens: input.maxTokens,
+    ...claudeThinkingParams(input.model),
+    system: [
+      { type: 'text', text: input.staticSystemPrompt, cache_control: { type: 'ephemeral' } },
+      ...(input.dynamicSystemPrompt.trim() ? [{ type: 'text', text: input.dynamicSystemPrompt }] : []),
+    ],
+    tools: toClaudeTools(input.toolSet),
+    messages: buildClaudeMessages(input.turns),
+  }
+}
+
 export function buildClaudeMessages(turns: PlanningTurn[]): any[] {
   const messages: any[] = []
   for (const turn of turns) {
@@ -2727,16 +2763,9 @@ async function callClaudeApi(
           'x-api-key': apiKey,
           'anthropic-version': '2023-06-01',
         },
-        body: JSON.stringify({
-          model,
-          max_tokens: MAX_OUTPUT_TOKENS,
-          system: [
-            { type: 'text', text: staticSystemPrompt, cache_control: { type: 'ephemeral' } },
-            { type: 'text', text: dynamicSystemPrompt },
-          ],
-          tools: toClaudeTools(toolSet),
-          messages: buildClaudeMessages(turns),
-        }),
+        body: JSON.stringify(claudeRequestBody({
+          model, staticSystemPrompt, dynamicSystemPrompt, turns, toolSet, maxTokens: MAX_OUTPUT_TOKENS,
+        })),
       })
 
       if (!response.ok) {
