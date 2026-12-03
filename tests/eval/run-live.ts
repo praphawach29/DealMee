@@ -14,6 +14,7 @@
  *   EVAL_PRICE_OUT=3.75         optional USD per 1M output tokens
  *   EVAL_LITE_MODEL=gemini-3.5-flash-lite   optional: route plain turns to this model and retry
  *                               failed drafts on EVAL_MODEL, as production does (modelRouter.ts)
+ *   EVAL_LITE_PROVIDER=openai   optional: the Lite model's provider when it differs from EVAL_PROVIDER
  *   EVAL_OUT=eval-reports
  *
  *   npm run eval:live
@@ -62,6 +63,14 @@ if (cases.length === 0) {
 }
 
 const judgeOn = process.env.EVAL_JUDGE === '1'
+const liteProvider = (process.env.EVAL_LITE_PROVIDER?.trim() || config.provider) as typeof config.provider
+const liteKey = liteProvider === config.provider
+  ? config.apiKey
+  : liteProvider === 'openai'
+    ? (process.env.OPENAI_API_KEY || '').trim()
+    : liteProvider === 'gemini'
+      ? (process.env.GEMINI_API_KEY || '').trim()
+      : (process.env.OPENROUTER_API_KEY || '').trim()
 const judgeModel = process.env.EVAL_JUDGE_MODEL?.trim() || config.model
 const rows: CaseReport[] = []
 
@@ -90,7 +99,7 @@ for (const evalCase of cases) {
         lite: {
           liteModel,
           mainModel: config.model,
-          liteCaller: createLiveCaller({ provider: config.provider, model: liteModel, apiKey: config.apiKey, tools, usage: liteUsage }),
+          liteCaller: createLiveCaller({ provider: liteProvider, model: liteModel, apiKey: liteKey, tools, usage: liteUsage }),
         },
       } : {}),
     })

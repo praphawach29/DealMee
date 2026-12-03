@@ -26,3 +26,30 @@ test('the next Gemini request echoes the signature on the functionCall part', ()
   assert.equal(contents[1].parts[0].thoughtSignature, 'sig-a')
   assert.deepEqual(contents[1].parts[0].functionCall, { name: 'search_products', args: { q: 'ยีน' } })
 })
+
+// 4 Dec 2026: comparing gpt-6-luna needs the eval to call OpenAI directly.
+import { chatCompletionsBody, providerFromEnv } from './providers.ts'
+
+test('EVAL_PROVIDER=openai reads the OpenAI key and defaults to gpt-6-luna', () => {
+  const saved = { ...process.env }
+  try {
+    process.env.EVAL_PROVIDER = 'openai'
+    delete process.env.EVAL_MODEL
+    process.env.OPENAI_API_KEY = 'test-key'
+    assert.deepEqual(providerFromEnv(), { provider: 'openai', model: 'gpt-6-luna', apiKey: 'test-key' })
+  } finally {
+    process.env = saved
+  }
+})
+
+test('new OpenAI models get max_completion_tokens and no temperature; OpenRouter keeps its body', () => {
+  const messages = [{ role: 'user', content: 'สวัสดี' }]
+  const luna = chatCompletionsBody('openai', 'gpt-6-luna', messages, [])
+  assert.equal(luna.max_completion_tokens, 1024)
+  assert.equal(luna.reasoning_effort, 'none')
+  assert.equal('temperature' in luna, false)
+  assert.equal('max_tokens' in luna, false)
+  const router = chatCompletionsBody('openrouter', 'google/gemini-2.5-flash', messages, [])
+  assert.equal(router.temperature, 0.2)
+  assert.equal('max_completion_tokens' in router, false)
+})

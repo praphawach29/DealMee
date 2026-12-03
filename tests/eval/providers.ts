@@ -1,8 +1,9 @@
 import type { AgentToolName, ModelCaller, PlanningTurn } from '../../src/lib/ai/salesAgentEngine.ts'
+import { openAiTokenParams } from '../../src/lib/ai/salesAgentEngine.ts'
 import { judgeReplyWithCaller, type JudgeVerdict } from '../../src/lib/ai/replyJudge.ts'
 import { createOllamaCaller, ollamaConfigFromEnv } from '../../src/lib/ai/providers/ollama.ts'
 
-export type EvalProviderName = 'gemini' | 'openrouter' | 'ollama'
+export type EvalProviderName = 'gemini' | 'openrouter' | 'openai' | 'ollama'
 
 export interface ToolDeclaration {
   name: string
@@ -18,21 +19,46 @@ export interface ProviderUsage {
 const DEFAULT_MODELS: Record<EvalProviderName, string> = {
   gemini: 'gemini-2.5-flash',
   openrouter: 'google/gemini-2.5-flash',
+  openai: 'gpt-6-luna',
   ollama: 'qwen3:4b',
 }
 
 export function providerFromEnv(): { provider: EvalProviderName; model: string; apiKey: string } {
   const raw = (process.env.EVAL_PROVIDER || 'gemini').toLowerCase()
-  if (raw !== 'gemini' && raw !== 'openrouter' && raw !== 'ollama') {
-    throw new Error(`EVAL_PROVIDER must be gemini, openrouter or ollama, got ${raw}`)
+  if (raw !== 'gemini' && raw !== 'openrouter' && raw !== 'openai' && raw !== 'ollama') {
+    throw new Error(`EVAL_PROVIDER must be gemini, openrouter, openai or ollama, got ${raw}`)
   }
   if (raw === 'ollama') return { provider: raw, model: ollamaConfigFromEnv().model, apiKey: '' }
   const provider = raw
   const model = process.env.EVAL_MODEL?.trim() || DEFAULT_MODELS[provider]
   const apiKey = provider === 'gemini'
     ? (process.env.GEMINI_API_KEY || process.env.GEMINI_KEY || '').trim()
-    : (process.env.OPENROUTER_API_KEY || '').trim()
+    : provider === 'openai'
+      ? (process.env.OPENAI_API_KEY || '').trim()
+      : (process.env.OPENROUTER_API_KEY || '').trim()
   return { provider, model, apiKey }
+}
+
+/**
+ * Request body for an OpenAI-compatible chat completion. OpenAI's own gpt-5+ models take
+ * the engine's parameters (openAiTokenParams) and reject a custom temperature; OpenRouter
+ * keeps the body it always had.
+ */
+export function chatCompletionsBody(
+  provider: 'openai' | 'openrouter',
+  model: string,
+  messages: unknown[],
+  tools: unknown[],
+): Record<string, unknown> {
+  const params = provider === 'openai' ? openAiTokenParams(model, 1024) : {}
+  const newModel = 'max_completion_tokens' in params
+  return {
+    model,
+    ...(newModel ? {} : { temperature: 0.2 }),
+    ...params,
+    messages,
+    ...(tools.length > 0 ? { tools } : {}),
+  }
 }
 
 function geminiDeclarations(tools: ToolDeclaration[]) {
@@ -216,19 +242,22 @@ export function createLiveCaller(input: {
       }
     }
 
-    const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+    const url = input.provider === 'openai'
+      ? 'https://api.openai.com/v1/chat/completions'
+      : 'https://openrouter.ai/api/v1/chat/completions'
+    const response = await fetch(url, {
       method: 'POST',
       signal: AbortSignal.timeout(25_000),
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${input.apiKey}`,
       },
-      body: JSON.stringify({
-        model: input.model,
-        temperature: 0.2,
-        messages: openRouterMessages(step.systemInstruction, step.turns),
-        ...(selected.length > 0 ? { tools: openRouterTools(selected) } : {}),
-      }),
+      body: JSON.stringify(chatCompletionsBody(
+        input.provider === 'openai' ? 'openai' : 'openrouter',
+        input.model,
+        openRouterMessages(step.systemInstruction, step.turns),
+        selected.length > 0 ? openRouterTools(selected) : [],
+      )),
     })
     const data = JSON.parse(await readBody(response))
     const usage = data.usage || {}
@@ -245,7 +274,7 @@ export function createLiveCaller(input: {
       }
     }
     const text = typeof message.content === 'string' ? message.content : ''
-    if (!text && !call) throw new Error('OpenRouter returned an empty choice')
+    if (!text && !call) throw new Error(`${input.provider === 'openai' ? 'OpenAI' : 'OpenRouter'} returned an empty choice${data.error?.message ? `: ${data.error.message}` : ''}`)
     return {
       text: text.trim(),
       toolCall: call?.function?.name
