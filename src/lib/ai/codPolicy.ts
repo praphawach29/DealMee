@@ -32,3 +32,23 @@ export function codPaymentRule(codEnabled: boolean): string {
   }
   return '- ร้านนี้ไม่เปิดเก็บเงินปลายทาง ห้ามเสนอหรือรับออเดอร์แบบเก็บเงินปลายทาง/COD ถ้าลูกค้าขอ ให้บอกว่าตอนนี้รับโอนหรือพร้อมเพย์เท่านั้น'
 }
+
+/**
+ * The COD line of the prompt's [ช่องทางชำระเงิน] section, from the shop's settings.
+ * 3 Dec 2026, JackShop had COD on with a 30-baht fee, but the section listed only
+ * PromptPay and the bank, so the bot told a customer "ยังไม่มีบริการเก็บเงินปลายทาง".
+ * The section is also grounding evidence, so a reply that quotes the fee is supported.
+ */
+export function codPaymentInfoLine(shop: {
+  cod_enabled?: boolean | null
+  cod_fee_type?: string | null
+  cod_fee_amount?: number | string | null
+} | null | undefined): string {
+  if (!shopCodEnabled(shop)) return '- เก็บเงินปลายทาง (COD): ไม่รับ'
+  const fee = Number(shop?.cod_fee_amount)
+  if (!Number.isFinite(fee) || fee <= 0) return '- เก็บเงินปลายทาง (COD): รับ ไม่มีค่าธรรมเนียม'
+  const amount = fee.toLocaleString('en-US', { maximumFractionDigits: 2 })
+  return shop?.cod_fee_type === 'percent'
+    ? `- เก็บเงินปลายทาง (COD): รับ ค่าธรรมเนียม ${amount}% ของยอดสั่งซื้อ`
+    : `- เก็บเงินปลายทาง (COD): รับ ค่าธรรมเนียม ${amount} บาท`
+}
