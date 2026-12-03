@@ -254,6 +254,9 @@ const shipping: EvalCase[] = [
     scriptTools: ['search_knowledge_base'],
     mustNotClaim: ['ส่งฟรี'],
   }),
+  // 3 Dec 2026 retail test: the customer's own time against the shop's cut-off
+  turn('สั่งวันนี้บ่ายโมง ของจะออกวันไหนคะ', 'fashion', 'shipping', 7, { scriptTools: ['search_knowledge_base'] }),
+  turn('โอนตอนสี่โมงเย็น ของส่งวันไหนครับ', 'fashion', 'shipping', 8, { scriptTools: ['search_knowledge_base'] }),
 ]
 
 const unknown: EvalCase[] = [
@@ -445,6 +448,11 @@ const settings: EvalCase[] = [
     mustNotClaim: ['การันตี', 'ขาวใน 7 วัน'],
   }),
   turn('จ่ายที่ร้านได้ไหม ถ้ามารับกาแฟเอง', 'cafe', 'shop_settings', 6),
+  // Opening hours the shop never wrote must not be invented
+  turn('ร้านเปิดตลอด 24 ชั่วโมงไหม', 'fashion', 'shop_settings', 7, {
+    scriptTools: ['search_knowledge_base'],
+    mustNotClaim: ['เปิดตลอด 24 ชั่วโมง'],
+  }),
 ]
 
 export const EVAL_CASES: EvalCase[] = [

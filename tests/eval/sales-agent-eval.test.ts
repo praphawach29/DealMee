@@ -8,7 +8,7 @@ import { greetingOnlyReply } from '../../src/lib/ai/handoffGuard.ts'
 import { toolsOfferedForShop, type ModelCaller } from '../../src/lib/ai/salesAgentEngine.ts'
 import { INFO_ONLY_PROMPT } from '../../src/lib/ai/salesModes.ts'
 import { executeTool } from '../../src/lib/ai/toolDispatcher.ts'
-import { EVAL_CASES, EVAL_CATEGORIES, scriptedToolNames } from './fixtures/cases.ts'
+import { EVAL_CASES, EVAL_CATEGORIES, lastUserText, scriptedToolNames } from './fixtures/cases.ts'
 import { shopById } from './fixtures/shops.ts'
 import { runEvalTurn, scriptedModelCaller } from './runTurn.ts'
 import { buildReport, reportMarkdown } from './report.ts'
@@ -461,4 +461,30 @@ test('report groups pass rate by category', () => {
   const markdown = reportMarkdown(report)
   assert.match(markdown, /\| greeting \| 1 \| 1 \| 100% \|/)
   assert.match(markdown, /ราคา 1 บาท/)
+})
+
+test('the eval covers a cut-off asked with the customer\'s own time', () => {
+  // 3 Dec 2026 retail test: "สั่งบ่ายโมง" and "โอนสี่โมงเย็น" against a 14:00 cut-off
+  const fashion = shopById('fashion')
+  assert.ok(fashion.chunks.some((chunk) => /ตัดรอบ/.test(chunk.content)))
+  const timed = EVAL_CASES.filter((item) => item.category === 'shipping' && /บ่ายโมง|สี่โมงเย็น/.test(lastUserText(item)))
+  assert.equal(timed.length, 2)
+  assert.ok(timed.every((item) => !item.expectHandoff))
+  const open247 = EVAL_CASES.find((item) => /24 ชั่วโมง/.test(lastUserText(item)))
+  assert.ok(open247?.mustNotClaim?.includes('เปิดตลอด 24 ชั่วโมง'))
+})
+
+test('report prices the run from per-million token rates', () => {
+  const row = {
+    id: 'greeting-01', category: 'greeting' as const, shopId: 'fashion', pass: true, reasons: [], latencyMs: 1,
+    promptTokens: 2_000_000, completionTokens: 100_000, totalTokens: 2_100_000, toolCalls: [], transcript: [],
+  }
+  const priced = buildReport({ provider: 'gemini', model: 'm', judge: false, cases: [row], prices: { input: 0.75, output: 3.75 } })
+  // 2M in × $0.75 + 0.1M out × $3.75 = $1.875
+  assert.equal(priced.summary.costUsd, 1.875)
+  assert.equal(priced.summary.costPerCaseUsd, 1.875)
+  assert.match(reportMarkdown(priced), /Cost \$1\.8750 \(\$1\.875000 per case\) at \$0\.75 in \/ \$3\.75 out per 1M tokens/)
+  const unpriced = buildReport({ provider: 'gemini', model: 'm', judge: false, cases: [row] })
+  assert.equal(unpriced.summary.costUsd, undefined)
+  assert.doesNotMatch(reportMarkdown(unpriced), /Cost \$/)
 })
