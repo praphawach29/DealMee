@@ -17,7 +17,14 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-
 const CITE_RE = /\[\[cite:([^\]]*)\]\]/gi
 const CHUNK_BLOCK_RE = /\[chunk_id:\s*([0-9a-f-]{36})\s*\|[^\]]*\]\n?([\s\S]*?)(?=\n\[chunk_id:|$)/gi
 
-const FACT_CUE = /ราคา|บาท|฿|baht|\bprice\b|สต็อก|สต๊อก|คงเหลือ|เหลือ\s*\d|ของหมด|สินค้าหมด|พร้อมส่ง|in stock|out of stock|จัดส่ง|ค่าส่ง|ส่งฟรี|ค่าจัดส่ง|shipping|delivery|นโยบาย|รับประกัน|คืนสินค้า|เปลี่ยนสินค้า|warranty|refund|เปิดทำการ|เวลาทำการ|เปิดทุก|ปิดทุก|เวลาเปิด|business hours|\d{1,2}[:.]\d{2}|พร้อมเพย์|promptpay|เลขบัญชี|ธนาคาร|เก็บเงินปลายทาง|เก็บปลายทาง|\bcod\b|โปรโมชั่น|ส่วนลด|แถม|discount|ของแท้|ไซส์|สเปก|รหัสสินค้า|\bsku\b|จองเรียบร้อย|รับออเดอร์แล้ว|เลขที่ออเดอร์|เลขที่จอง/i
+/**
+ * Opening-hours claims. They are checked against the business hours and the shop's
+ * own knowledge only: on 3 Dec 2026 JackShop's bot invented "เปิดให้บริการ...ตลอด
+ * 24 ชั่วโมง", and it passed because a water bottle "เก็บความเย็นได้ 24 ชั่วโมง".
+ */
+const HOURS_CUE = /เปิดให้บริการ|เปิดบริการ|ปิดให้บริการ|เปิดร้าน|ปิดร้าน|ร้านเปิด|ร้านปิด|เปิดทำการ|เวลาทำการ|เวลาเปิด|เปิดทุก|ปิดทุก|เปิด\s*24|ตลอด\s*24\s*(?:ชั่วโมง|ชม)|24\s*\/\s*7|business hours|open\s*24/i
+
+const FACT_CUE = /เปิดให้บริการ|เปิดบริการ|ปิดให้บริการ|เปิดร้าน|ร้านเปิด|เปิด\s*24|ตลอด\s*24\s*(?:ชั่วโมง|ชม)|24\s*\/\s*7|ราคา|บาท|฿|baht|\bprice\b|สต็อก|สต๊อก|คงเหลือ|เหลือ\s*\d|ของหมด|สินค้าหมด|พร้อมส่ง|in stock|out of stock|จัดส่ง|ค่าส่ง|ส่งฟรี|ค่าจัดส่ง|shipping|delivery|นโยบาย|รับประกัน|คืนสินค้า|เปลี่ยนสินค้า|warranty|refund|เปิดทำการ|เวลาทำการ|เปิดทุก|ปิดทุก|เวลาเปิด|business hours|\d{1,2}[:.]\d{2}|พร้อมเพย์|promptpay|เลขบัญชี|ธนาคาร|เก็บเงินปลายทาง|เก็บปลายทาง|\bcod\b|โปรโมชั่น|ส่วนลด|แถม|discount|ของแท้|ไซส์|สเปก|รหัสสินค้า|\bsku\b|จองเรียบร้อย|รับออเดอร์แล้ว|เลขที่ออเดอร์|เลขที่จอง/i
 
 const OPEN_QUESTION = /[?？]\s*$|(ไหม|มั้ย|หรือยัง|เท่าไหร่|กี่โมง|ดีคะ|ดีครับ)\s*$/
 const CONCRETE = /ส่งฟรี|จัดส่งฟรี|ฟรีค่าส่ง|รับประกัน|เก็บเงินปลายทาง|เก็บปลายทาง|ของแท้|ของหมด|สินค้าหมด|เปิดทุก|พร้อมเพย์|promptpay|฿\s*[\d๐-๙]|\d[\d,.]*\s*(?:บาท|฿|%|ปี|เดือน|วัน|ชั่วโมง|ชม|ชิ้น)|\d{1,2}[:.]\d{2}|จองเรียบร้อย|รับออเดอร์แล้ว|เลขที่ออเดอร์|เลขที่จอง/i
@@ -80,6 +87,17 @@ export interface GroundingInput {
    * when it is false. Omit it and any COD claim is unsupported.
    */
   codEnabled?: boolean | null
+  /**
+   * Catalog items with their unit price. A total in the reply is supported when it
+   * is these prices times a quantity in the reply or the customer's message,
+   * optionally plus a shipping fee from the shop's text.
+   */
+  catalog?: Pick<CatalogFact, 'name' | 'price'>[]
+  /**
+   * Business hours and the shop's own knowledge. Opening-hours claims are checked
+   * against this only, never against product text. Omit it to use all evidence.
+   */
+  hoursEvidence?: string[]
 }
 
 export type GroundingReason = 'small_talk' | 'grounded' | 'unsupported_shop_fact' | 'invented_citation' | 'unanswered'
@@ -149,10 +167,10 @@ export function checkGrounding(input: GroundingInput): GroundingVerdict {
   const { visible, citedChunkIds } = stripCitations(input.draft || '')
   const allowed = new Set(input.chunks.map((chunk) => chunk.id))
   const invented = citedChunkIds.some((id) => !allowed.has(id))
-  const evidence = normalize([
+  const evidence = withSpokenTimes(normalize([
     ...input.evidenceTexts,
     ...input.chunks.map((chunk) => chunk.content),
-  ].join('\n'))
+  ].join('\n')))
   const sentences = splitSentences(visible)
   const factSentences = sentences.filter(isShopFactSentence)
   const base = {
@@ -173,7 +191,14 @@ export function checkGrounding(input: GroundingInput): GroundingVerdict {
   }
 
   const asked = normalize(input.customerMessage || '')
-  const unsupported = factSentences.filter((sentence) => !sentenceSupported(sentence, evidence, input.codEnabled, asked))
+  const context: SentenceContext = {
+    evidence,
+    hoursEvidence: input.hoursEvidence ? withSpokenTimes(normalize(input.hoursEvidence.join('\n'))) : evidence,
+    codEnabled: input.codEnabled,
+    asked,
+    totals: catalogTotals(normalize(visible), asked, input.catalog || [], evidence),
+  }
+  const unsupported = factSentences.filter((sentence) => !sentenceSupported(sentence, context))
   const supported = factSentences.filter((sentence) => !unsupported.includes(sentence))
   if (unsupported.length === 0) {
     return {
@@ -348,14 +373,40 @@ function countSupported(digits: string, evidence: string, asked: string): boolea
   return re.test(asked) || re.test(evidence)
 }
 
-function sentenceSupported(sentence: string, evidence: string, codEnabled?: boolean | null, asked = ''): boolean {
+/**
+ * Retail units after a number on a price line: "500ml", "2 ชิ้น", "3 ใบ", "24-34 นิ้ว".
+ * 3 Dec 2026, JackShop: "กระบอกน้ำสแตนเลส (ขนาด 500ml) ราคา 320 บาท" was handed off as a
+ * 500-baht price. Like a headcount, the number must still appear in the shop's data or
+ * the customer's message.
+ */
+const MEASURE_UNITS = '(?:ml|มล|มิลลิลิตร|ลิตร|ซม|cm|เซนติเมตร|เซน|มม|mm|นิ้ว|กรัม|กก|kg|ชิ้น|ตัว|ใบ|ผืน|คู่|อัน|ขวด|กล่อง|ถุง|แพ็ค|แพ็ก|ชุด|เซ็ต|เล่ม|หลอด|กระปุก|ซอง|ด้าม)'
+const MEASURE_AFTER = new RegExp(`^\\s*${MEASURE_UNITS}`)
+const MEASURE_RANGE_AFTER = new RegExp(`^\\s*(?:[-–—~]|ถึง)\\s*\\d{1,7}\\s*${MEASURE_UNITS}`)
+/** A size or model number: "ไซส์ 42", "ไซส์ 36-44" (both ends), "เบอร์ 40", "รุ่น 15". */
+const SIZE_BEFORE = /(?:ไซส์|ไซซ์|size|เบอร์|รุ่น)\s*(?:\d{1,3}\s*(?:[-–—~]|ถึง)\s*)?$/
+/** Units a customer orders in. "2 ชิ้น" in the reply repeats the customer's quantity. */
+const QUANTITY_UNITS = '(?:ชิ้น|ตัว|ใบ|ผืน|คู่|อัน|ขวด|กล่อง|ถุง|แพ็ค|แพ็ก|ชุด|เซ็ต|เล่ม|หลอด|กระปุก|ซอง|ด้าม)'
+/** A quantity in a stock statement ("เหลือ 2 ชิ้น") is a shop fact, not the customer's order. */
+const STOCK_CUE = /เหลือ|คงเหลือ|สต็อก|สต๊อก|มีของ|พร้อมส่ง|in stock/
+
+interface SentenceContext {
+  evidence: string
+  hoursEvidence: string
+  codEnabled?: boolean | null
+  asked: string
+  totals: Set<number>
+}
+
+function sentenceSupported(sentence: string, context: SentenceContext): boolean {
+  const { evidence, codEnabled, asked } = context
   const norm = normalize(sentence)
   if (/จองเรียบร้อย|รับออเดอร์แล้ว/.test(norm)) {
     const id = norm.match(/[a-z]{2,}-\d{3,}/i)
     if (!id) return false
     return evidence.includes(id[0].toLowerCase())
   }
-  if (!literalPhrasesSupported(norm, evidence)) return false
+  const hoursClaim = HOURS_CUE.test(norm)
+  if (!literalPhrasesSupported(norm, evidence, context.hoursEvidence)) return false
   if (!codClaimSupported(norm, codEnabled)) return false
   if (!stockoutSupported(norm, evidence)) return false
   if (!codesSupported(norm, evidence)) return false
@@ -363,9 +414,14 @@ function sentenceSupported(sentence: string, evidence: string, codEnabled?: bool
   if (/ราคา|บาท|฿|baht|\bprice\b/.test(norm)) {
     // Keep a decimal amount together so neither half becomes a second price.
     for (const match of norm.matchAll(/(?<![\d.])(\d{1,7}\.\d+|\d{2,7})(?!\d|\.\d)/g)) {
-      const after = norm.slice((match.index ?? 0) + match[0].length)
-      if (COUNT_AFTER.test(after) || COUNT_RANGE_AFTER.test(after)) {
-        // A count is a fact only in that the shop or the customer said it.
+      const at = match.index ?? 0
+      const before = norm.slice(0, at)
+      const after = norm.slice(at + match[0].length)
+      if (
+        COUNT_AFTER.test(after) || COUNT_RANGE_AFTER.test(after) ||
+        MEASURE_AFTER.test(after) || MEASURE_RANGE_AFTER.test(after) || SIZE_BEFORE.test(before)
+      ) {
+        // A count, size or measure is a fact only in that the shop or the customer said it.
         if (!countSupported(match[1], evidence, asked)) return false
         continue
       }
@@ -375,7 +431,127 @@ function sentenceSupported(sentence: string, evidence: string, codEnabled?: bool
     }
   }
   const stated = OFFER_CUE.test(norm) ? '' : statedByCustomer(asked)
-  return claims.every((claim) => claimSupported(claim, evidence) || (stated !== '' && claimSupported(claim, stated)))
+  return claims.every((claim) => {
+    // Opening hours come from the business hours or the shop's knowledge, not product text.
+    const source = hoursClaim && (claim.time || claim.unit === 'ชั่วโมง' || claim.unit === 'ชม') ? context.hoursEvidence : evidence
+    return claimSupported(claim, source) ||
+      (stated !== '' && claimSupported(claim, stated)) ||
+      quantityAsked(claim, norm, asked) ||
+      totalSupported(claim, context.totals)
+  })
+}
+
+/** "2 ชิ้น" repeats the quantity the customer asked about, unless it states stock. */
+function quantityAsked(claim: NumberClaim, sentence: string, asked: string): boolean {
+  if (claim.unit !== 'ชิ้น' || STOCK_CUE.test(sentence)) return false
+  return new RegExp(`(?<![\\d.])${escapeRegExp(claim.digits)}\\s*${QUANTITY_UNITS}`).test(asked)
+}
+
+function totalSupported(claim: NumberClaim, totals: Set<number>): boolean {
+  if (claim.unit !== 'บาท' && claim.unit !== '฿' && claim.unit !== 'baht') return false
+  const amount = Number(claim.digits)
+  return Number.isFinite(amount) && totals.has(amount)
+}
+
+const MAX_TOTAL_ITEMS = 3
+const MAX_QUANTITY = 99
+
+/**
+ * Amounts a reply may state as a total: the unit price of each catalog item the reply
+ * or the customer names, times a quantity either of them gives, summed over up to
+ * three items, with or without a shipping fee from the shop's text. 3 Dec 2026:
+ * "เคสมือถือลายการ์ตูน ชิ้นละ 199 บาท 2 ชิ้น รวม 398 บาท" was handed off because 398
+ * is not written anywhere in the shop's data.
+ */
+function catalogTotals(reply: string, asked: string, catalog: Pick<CatalogFact, 'name' | 'price'>[], evidence: string): Set<number> {
+  const totals = new Set<number>()
+  const text = `${reply}\n${asked}`
+  const prices = [...new Set(catalog
+    .filter(({ name, price }) => Number.isFinite(price) && price > 0 && (
+      (name && text.includes(normalize(name))) || amountStated(reply, price)
+    ))
+    .map(({ price }) => price))]
+  if (prices.length === 0) return totals
+
+  const quantities = new Set<number>([1])
+  const quantityPattern = new RegExp(`(?<![\\d.])(\\d{1,2})\\s*${QUANTITY_UNITS}|[x×*]\\s*(\\d{1,2})(?!\\d)`, 'g')
+  for (const match of text.matchAll(quantityPattern)) {
+    const quantity = Number(match[1] || match[2])
+    if (quantity >= 1 && quantity <= MAX_QUANTITY) quantities.add(quantity)
+  }
+
+  const lines = prices.map((price) => [...quantities].map((quantity) => roundBaht(price * quantity)))
+  const sums = new Set<number>()
+  const visit = (start: number, depth: number, sum: number) => {
+    for (let i = start; i < lines.length; i++) {
+      for (const line of lines[i]) {
+        const next = roundBaht(sum + line)
+        sums.add(next)
+        if (depth + 1 < MAX_TOTAL_ITEMS) visit(i + 1, depth + 1, next)
+      }
+    }
+  }
+  visit(0, 0, 0)
+
+  const fees = [...evidence.matchAll(/(?:ค่าส่ง|ค่าจัดส่ง|shipping)[^\d\n]{0,30}?(\d+(?:\.\d+)?)\s*(?:บาท|฿|baht)/g)]
+    .map((match) => Number(match[1]))
+    .filter((fee) => Number.isFinite(fee) && fee > 0)
+  for (const sum of sums) {
+    totals.add(sum)
+    for (const fee of fees) totals.add(roundBaht(sum + fee))
+  }
+  return totals
+}
+
+function amountStated(text: string, price: number): boolean {
+  const amount = escapeRegExp(String(price))
+  return new RegExp(`(?<![\\d.])${amount}(?:\\.0+)?\\s*(?:บาท|฿|baht)|฿\\s*${amount}(?![\\d]|\\.\\d)`).test(text)
+}
+
+function roundBaht(value: number): number {
+  return Math.round(value * 100) / 100
+}
+
+const THAI_HOUR_WORDS: Record<string, number> = {
+  หนึ่ง: 1, นึง: 1, สอง: 2, สาม: 3, สี่: 4, ห้า: 5, หก: 6, เจ็ด: 7, แปด: 8, เก้า: 9, สิบ: 10, สิบเอ็ด: 11,
+}
+const HOUR_WORD = '(สิบเอ็ด|สิบ|หนึ่ง|นึง|สอง|สาม|สี่|ห้า|หก|เจ็ด|แปด|เก้า|\\d{1,2})'
+const HALF = '(\\s*ครึ่ง)?'
+
+function hourValue(word: string): number {
+  return /^\d+$/.test(word) ? Number(word) : THAI_HOUR_WORDS[word] ?? NaN
+}
+
+/** Spoken Thai times and the clock hour each means, given the number said and the word around it. */
+const SPOKEN_TIMES: { pattern: RegExp; hour: (n: number) => number | null }[] = [
+  { pattern: new RegExp(`เที่ยงคืน${HALF}`, 'g'), hour: () => 0 },
+  { pattern: new RegExp(`เที่ยง(?!คืน)(?:วัน)?${HALF}`, 'g'), hour: () => 12 },
+  { pattern: new RegExp(`บ่าย\\s*โมง${HALF}`, 'g'), hour: () => 13 },
+  { pattern: new RegExp(`บ่าย\\s*${HOUR_WORD}\\s*(?:โมง)?${HALF}`, 'g'), hour: (n) => (n >= 1 && n <= 5 ? 12 + n : null) },
+  { pattern: new RegExp(`${HOUR_WORD}\\s*โมง\\s*เย็น${HALF}`, 'g'), hour: (n) => (n >= 4 && n <= 7 ? 12 + n : null) },
+  { pattern: new RegExp(`${HOUR_WORD}\\s*โมง\\s*เช้า${HALF}`, 'g'), hour: (n) => (n >= 5 && n <= 11 ? n : null) },
+  { pattern: new RegExp(`(?<!บ่าย\\s*)${HOUR_WORD}\\s*โมง(?!\\s*(?:เย็น|เช้า))${HALF}`, 'g'), hour: (n) => (n >= 7 && n <= 11 ? n : null) },
+  { pattern: new RegExp(`${HOUR_WORD}\\s*ทุ่ม${HALF}`, 'g'), hour: (n) => (n >= 1 && n <= 5 ? 18 + n : null) },
+  { pattern: new RegExp(`ตี\\s*${HOUR_WORD}${HALF}`, 'g'), hour: (n) => (n >= 1 && n <= 5 ? n : null) },
+]
+
+/**
+ * Add the clock time after each spoken Thai time in shop text, so "14:00" in a reply
+ * matches "สั่งก่อนบ่ายสองโมง". 3 Dec 2026, Sunday Clothing: a correct delivery answer
+ * was handed off because the shop wrote the cut-off in words.
+ */
+function withSpokenTimes(text: string): string {
+  const found: string[] = []
+  for (const { pattern, hour } of SPOKEN_TIMES) {
+    for (const match of text.matchAll(pattern)) {
+      const word = match.length > 2 ? match[1] : undefined
+      const half = match[match.length - 1]
+      const value = hour(word === undefined ? NaN : hourValue(word))
+      if (value === null || !Number.isFinite(value)) continue
+      found.push(`${String(value).padStart(2, '0')}:${half ? '30' : '00'}`)
+    }
+  }
+  return found.length ? `${text}\n${found.join(' ')}` : text
 }
 
 function codesSupported(sentence: string, evidence: string): boolean {
@@ -385,17 +561,17 @@ function codesSupported(sentence: string, evidence: string): boolean {
   return codes.every((code) => evidence.includes(code.toLowerCase()))
 }
 
-function literalPhrasesSupported(sentence: string, evidence: string): boolean {
-  const groups = [
-    ['ส่งฟรี', 'จัดส่งฟรี', 'ฟรีค่าส่ง'],
-    ['รับประกัน'],
-    ['ของแท้'],
-    ['เปิดทุกวัน'],
+function literalPhrasesSupported(sentence: string, evidence: string, hoursEvidence: string): boolean {
+  const groups: { phrases: string[]; source: string }[] = [
+    { phrases: ['ส่งฟรี', 'จัดส่งฟรี', 'ฟรีค่าส่ง'], source: evidence },
+    { phrases: ['รับประกัน'], source: evidence },
+    { phrases: ['ของแท้'], source: evidence },
+    { phrases: ['เปิดทุกวัน'], source: hoursEvidence },
   ]
-  for (const group of groups) {
-    const used = group.filter((phrase) => sentence.includes(phrase))
+  for (const { phrases, source } of groups) {
+    const used = phrases.filter((phrase) => sentence.includes(phrase))
     if (used.length === 0) continue
-    if (!used.some((phrase) => phraseOccurs(evidence, phrase))) return false
+    if (!used.some((phrase) => phraseOccurs(source, phrase))) return false
   }
   return true
 }

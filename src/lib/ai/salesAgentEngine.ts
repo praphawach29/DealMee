@@ -42,7 +42,7 @@ import { createShadowExecutor, SHADOW_READ_TOOLS } from '@/lib/ai/shadowSandbox'
 import { shadowSkillContext, type ShadowSkillReplay } from '@/lib/ai/shadowSkills'
 import { QA_ONLY_PROMPT, qaToolAllowed, formatQaCatalogContext } from '@/lib/ai/assistantPolicy'
 import { buildKnowledgeQuery } from '@/lib/ai/knowledgeQuery'
-import { codCloseExample, codObjectionLine, codPaymentRule, shopCodEnabled } from '@/lib/ai/codPolicy'
+import { codCloseExample, codObjectionLine, codPaymentInfoLine, codPaymentRule, shopCodEnabled } from '@/lib/ai/codPolicy'
 import { shopSkillsRetrievalEnabled } from '@/lib/ai/shopSkillsRollout'
 import { greetingOnlyReply, shouldBlockGreetingHandoff } from '@/lib/ai/handoffGuard'
 import { orderPaymentLabel } from '@/lib/orders/paymentState'
@@ -314,6 +314,8 @@ export interface PlanningState {
   groundingChunks: EvidenceChunk[]
   groundingTexts: string[]
   groundingCatalog?: Pick<CatalogFact, 'id' | 'name' | 'price'>[]
+  /** The shop's business hours. Opening-hours claims are checked against this and the knowledge chunks only. */
+  groundingHoursText?: string
   /** Set only by tests and the live eval runner. Production leaves this empty. */
   modelCaller?: ModelCaller
   /** Shadow replay: no channel send, no shop writes, shorter tool loop. */
@@ -1224,12 +1226,16 @@ async function preparePlanningState({
 
   // 4. Payment Info
   const promptpayId = shop.promptpay_id || shop.promptpay_number
-  let paymentInfo = ''
+  const paymentLines: string[] = []
   if (promptpayId || shop.bank_account_number) {
-    paymentInfo = `\n\n[ช่องทางชำระเงิน]
-- พร้อมเพย์: ${promptpayId || 'ไม่ระบุ'} (${shop.promptpay_name || shop.name})
-- ธนาคาร: ${shop.bank_name || '-'} เลขบัญชี: ${shop.bank_account_number || '-'} ชื่อ: ${shop.bank_account_name || shop.name}`
+    paymentLines.push(
+      `- พร้อมเพย์: ${promptpayId || 'ไม่ระบุ'} (${shop.promptpay_name || shop.name})`,
+      `- ธนาคาร: ${shop.bank_name || '-'} เลขบัญชี: ${shop.bank_account_number || '-'} ชื่อ: ${shop.bank_account_name || shop.name}`,
+    )
   }
+  // Whether the shop takes COD, and its fee, from the settings switch. It is grounding evidence too.
+  paymentLines.push(codPaymentInfoLine(shop))
+  const paymentInfo = `\n\n[ช่องทางชำระเงิน]\n${paymentLines.join('\n')}`
 
   // 5. Customer Profile (Customer Memory Graph) — auto-injected, no tool call
   // needed. Fetched once and reused both for the prompt context text below
@@ -1595,6 +1601,7 @@ ${historyContext}`
       groundingCatalog: catalogProducts
         .filter(({ name, price }) => typeof name === 'string' && price != null && Number.isFinite(Number(price)))
         .map(({ id, name, price }) => ({ id, name, price: Number(price) })),
+      groundingHoursText: hoursContext,
       groundingTexts: [
         productsContext,
         paymentInfo,
@@ -2042,6 +2049,8 @@ async function applyGrounding(state: PlanningState, finalText: string): Promise<
     evidenceTexts: texts,
     knowledgeMiss: texts.some((text) => text.includes('ไม่พบข้อมูลเรื่อง')),
     codEnabled: shopCodEnabled(state.shop),
+    catalog: state.groundingCatalog || [],
+    hoursEvidence: [state.groundingHoursText || '', ...(state.groundingChunks || []).map((chunk) => chunk.content)],
   }
   const original = checkGrounding(input)
   if (original.unsupported?.length) {
