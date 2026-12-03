@@ -48,7 +48,7 @@ function geminiDeclarations(tools: ToolDeclaration[]) {
   }]
 }
 
-function geminiContents(turns: PlanningTurn[]) {
+export function geminiContents(turns: PlanningTurn[]) {
   const contents: unknown[] = []
   for (const turn of turns) {
     if (turn.role === 'user') {
@@ -56,7 +56,13 @@ function geminiContents(turns: PlanningTurn[]) {
     } else if (turn.role === 'assistant') {
       const parts: unknown[] = []
       if (turn.text) parts.push({ text: turn.text })
-      if (turn.toolCall) parts.push({ functionCall: { name: turn.toolCall.name, args: turn.toolCall.args || {} } })
+      if (turn.toolCall) {
+        // Gemini rejects a later step whose functionCall lost its thought signature (HTTP 400)
+        parts.push({
+          functionCall: { name: turn.toolCall.name, args: turn.toolCall.args || {} },
+          ...(turn.toolCall.thoughtSignature ? { thoughtSignature: turn.toolCall.thoughtSignature } : {}),
+        })
+      }
       if (parts.length > 0) contents.push({ role: 'model', parts })
     } else {
       contents.push({
@@ -116,6 +122,44 @@ async function readBody(response: Response): Promise<string> {
   return text
 }
 
+type GeminiPart = {
+  text?: string
+  thought?: boolean
+  thoughtSignature?: string
+  thought_signature?: string
+  functionCall?: { name?: string; args?: Record<string, unknown>; thoughtSignature?: string; thought_signature?: string }
+}
+
+/**
+ * Reply text and the first tool call of one Gemini step. The thought signature can sit on
+ * the functionCall part (either spelling) or on a thought part before it; the engine's
+ * callGeminiApi accepts all three, and so must the eval, or the next step is rejected.
+ */
+export function geminiStep(parts: GeminiPart[], step: number): {
+  text: string
+  toolCall?: { name: AgentToolName; args: Record<string, unknown>; id: string; thoughtSignature?: string }
+} {
+  let text = ''
+  let pendingSignature: string | undefined
+  let toolCall: { name: AgentToolName; args: Record<string, unknown>; id: string; thoughtSignature?: string } | undefined
+  for (const part of parts) {
+    const partSignature = part.thoughtSignature || part.thought_signature
+    if (partSignature) pendingSignature = partSignature
+    if (part.thought) continue
+    if (part.text) text += part.text
+    if (part.functionCall?.name && !toolCall) {
+      const signature = partSignature || part.functionCall.thoughtSignature || part.functionCall.thought_signature || pendingSignature
+      toolCall = {
+        name: part.functionCall.name as AgentToolName,
+        args: part.functionCall.args || {},
+        id: `live-${step}`,
+        ...(signature ? { thoughtSignature: signature } : {}),
+      }
+    }
+  }
+  return { text: text.trim(), ...(toolCall ? { toolCall } : {}) }
+}
+
 export function createLiveCaller(input: {
   provider: EvalProviderName
   model: string
@@ -158,19 +202,7 @@ export function createLiveCaller(input: {
       const usage = data.usageMetadata || {}
       input.usage.promptTokens += usage.promptTokenCount || 0
       input.usage.completionTokens += (usage.candidatesTokenCount || 0) + (usage.thoughtsTokenCount || 0)
-      const parts: Array<{ text?: string; functionCall?: { name?: string; args?: Record<string, unknown> } }> = data.candidates?.[0]?.content?.parts || []
-      let text = ''
-      let toolCall: { name: AgentToolName; args: Record<string, unknown>; id: string } | undefined
-      for (const part of parts) {
-        if (part.text) text += part.text
-        if (part.functionCall?.name && !toolCall) {
-          toolCall = {
-            name: part.functionCall.name as AgentToolName,
-            args: part.functionCall.args || {},
-            id: `live-${step.step}`,
-          }
-        }
-      }
+      const { text, toolCall } = geminiStep(data.candidates?.[0]?.content?.parts || [], step.step)
       if (!text && !toolCall) throw new Error('Gemini returned an empty candidate')
       return {
         text: text.trim(),
