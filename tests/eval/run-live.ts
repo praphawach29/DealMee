@@ -10,6 +10,8 @@
  *   EVAL_CATEGORY=price_stock   optional filter
  *   EVAL_CASE=price_stock-01    optional filter
  *   EVAL_LIMIT=5                optional cap
+ *   EVAL_PRICE_IN=0.75          optional USD per 1M input tokens, to price the run
+ *   EVAL_PRICE_OUT=3.75         optional USD per 1M output tokens
  *   EVAL_OUT=eval-reports
  *
  *   npm run eval:live
@@ -144,7 +146,12 @@ for (const evalCase of cases) {
   }
 }
 
-const report = buildReport({ provider: config.provider, model: config.model, judge: judgeOn, cases: rows, toolProfile, catalogPrefetch, localReplyGuard })
+const priceIn = Number(process.env.EVAL_PRICE_IN)
+const priceOut = Number(process.env.EVAL_PRICE_OUT)
+const prices = process.env.EVAL_PRICE_IN && process.env.EVAL_PRICE_OUT && Number.isFinite(priceIn) && Number.isFinite(priceOut)
+  ? { input: priceIn, output: priceOut }
+  : undefined
+const report = buildReport({ provider: config.provider, model: config.model, judge: judgeOn, cases: rows, toolProfile, catalogPrefetch, localReplyGuard, prices })
 const written = writeReport(report, process.env.EVAL_OUT || 'eval-reports')
 console.log(`\n${reportMarkdown(report)}`)
 console.log(`\nWrote ${written.jsonPath}`)
