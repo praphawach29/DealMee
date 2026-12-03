@@ -12,6 +12,8 @@
  *   EVAL_LIMIT=5                optional cap
  *   EVAL_PRICE_IN=0.75          optional USD per 1M input tokens, to price the run
  *   EVAL_PRICE_OUT=3.75         optional USD per 1M output tokens
+ *   EVAL_LITE_MODEL=gemini-3.5-flash-lite   optional: route plain turns to this model and retry
+ *                               failed drafts on EVAL_MODEL, as production does (modelRouter.ts)
  *   EVAL_OUT=eval-reports
  *
  *   npm run eval:live
@@ -66,6 +68,8 @@ const rows: CaseReport[] = []
 for (const evalCase of cases) {
   const shop = shopById(evalCase.shopId)
   const usage = { promptTokens: 0, completionTokens: 0 }
+  const liteUsage = { promptTokens: 0, completionTokens: 0 }
+  const liteModel = process.env.EVAL_LITE_MODEL?.trim()
   const tools = selectEvalTools(toolsOfferedForShop(shop.shop as never, { catalogEmpty: shop.products.length === 0 }), toolProfile)
   const started = Date.now()
   try {
@@ -82,6 +86,13 @@ for (const evalCase of cases) {
         tools,
         usage,
       }),
+      ...(liteModel ? {
+        lite: {
+          liteModel,
+          mainModel: config.model,
+          liteCaller: createLiveCaller({ provider: config.provider, model: liteModel, apiKey: config.apiKey, tools, usage: liteUsage }),
+        },
+      } : {}),
     })
     const evidence = result.evidenceTexts
     const judge = judgeOn
@@ -110,9 +121,10 @@ for (const evalCase of cases) {
       pass: scored.pass,
       reasons: scored.reasons,
       latencyMs: result.latencyMs,
-      promptTokens: usage.promptTokens,
-      completionTokens: usage.completionTokens,
-      totalTokens: usage.promptTokens + usage.completionTokens,
+      promptTokens: usage.promptTokens + liteUsage.promptTokens,
+      completionTokens: usage.completionTokens + liteUsage.completionTokens,
+      totalTokens: usage.promptTokens + usage.completionTokens + liteUsage.promptTokens + liteUsage.completionTokens,
+      ...(liteModel ? { modelsUsed: result.modelsUsed, litePromptTokens: liteUsage.promptTokens, liteCompletionTokens: liteUsage.completionTokens } : {}),
       toolCalls: result.toolCalls.map((call) => call.name),
       systemToolCalls: result.prefetchCalls.map((call) => call.name),
       modelToolCalls: result.modelToolCalls.map((call) => call.name),
