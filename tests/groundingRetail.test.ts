@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
-import { GROUNDING_HANDOFF, checkGrounding, type GroundingInput } from '../src/lib/ai/grounding.ts'
+import { GROUNDING_HANDOFF, GROUNDING_RULES, checkGrounding, type GroundingInput } from '../src/lib/ai/grounding.ts'
 import { codPaymentInfoLine } from '../src/lib/ai/codPolicy.ts'
 
 // Retail test through the Chat Playground, 3 Dec 2026 (JackShop and Sunday Clothing).
@@ -237,4 +237,9 @@ test("the customer's time never becomes a shop fact on its own", () => {
   assert.equal(check('ร้านตัดรอบส่ง 13:00 น. ค่ะ', 'ตัดรอบบ่ายโมงใช่ไหม').grounded, false)
   // A time the customer did not say
   assert.equal(check('ถ้าสั่งภายใน 15:00 น. ส่งวันนี้ค่ะ', 'สั่งวันนี้บ่ายโมง ของจะออกวันไหนคะ').grounded, false)
+})
+
+test('the prompt tells the bot to compare an order time with the cut-off', () => {
+  // 3 Dec 2026: "สั่งบ่ายโมง" was answered "หลังบ่ายโมงส่งวันถัดไป" with a 14:00 cut-off
+  assert.match(GROUNDING_RULES, /เทียบกับเวลาตัดรอบของร้าน/)
 })
