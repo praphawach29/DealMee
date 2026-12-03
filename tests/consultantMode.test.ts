@@ -41,3 +41,18 @@ test('a partial answer comes before any hand-off', () => {
 test('both the sales and the Q&A prompt carry the consultant block', () => {
   assert.equal(engine.match(/\$\{CONSULTANT_THINKING\}/g)?.length, 2)
 })
+
+test('the consultant block is shop-neutral, so retail and service shops get no HR examples', () => {
+  // 3 Dec 2026: every shop's prompt carried CheckMee's payroll and check-in examples
+  for (const term of [/วีค/, /เงินเดือน/, /ลงเวลา/, /โควตา/, /พนักงาน/, /เช็คอิน|เช็กอิน/]) {
+    assert.doesNotMatch(CONSULTANT_THINKING, term)
+  }
+  assert.doesNotMatch(engine, /จำนวนพนักงานหรือสเปก/)
+})
+
+test('the six thinking steps and the setup mode keep their shape', () => {
+  for (const step of [1, 2, 3, 4, 5, 6]) assert.match(CONSULTANT_THINKING, new RegExp(`\\n${step}\\. `))
+  assert.doesNotMatch(CONSULTANT_THINKING, /\n7\. /)
+  assert.match(CONSULTANT_THINKING, /ขั้นตอนที่ต้องทำตามยาวได้ถึง 15 บรรทัด/)
+  assert.match(CONSULTANT_THINKING, /ส่งต่อแอดมิน \(request_human_agent\) เฉพาะเมื่อ/)
+})
