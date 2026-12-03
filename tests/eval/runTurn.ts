@@ -12,6 +12,7 @@ import {
   type ModelStepResult,
   type PlanningState,
 } from '../../src/lib/ai/salesAgentEngine.ts'
+import { chooseReplyModel, looksUpset } from '../../src/lib/ai/modelRouter.ts'
 import { lastUserText, scriptedToolNames, type EvalCase } from './fixtures/cases.ts'
 import type { FixtureShop } from './fixtures/shops.ts'
 import { argsForTool, createFixtureExecutor, type LoggedTool } from './fixtureExecutor.ts'
@@ -34,7 +35,16 @@ export interface TurnResult {
   offeredTools: string[]
   usage?: AgentUsage
   productsData?: unknown[]
+  /** The model each step ran on, when Lite routing is on */
+  modelsUsed?: string[]
   latencyMs: number
+}
+
+/** Lite routing for the eval: same choice and retry as production (modelRouter.ts). */
+export interface EvalLiteRouting {
+  liteModel: string
+  liteCaller: ModelCaller
+  mainModel: string
 }
 
 function productsMentioned(shop: FixtureShop, text: string) {
@@ -85,6 +95,8 @@ export async function runEvalTurn(input: {
   toolProfile?: EvalToolProfile
   catalogPrefetch?: boolean
   localReplyGuard?: boolean
+  /** modelCaller answers as the main model; liteCaller for turns routed to Lite */
+  lite?: EvalLiteRouting
 }): Promise<TurnResult> {
   if (input.localReplyGuard && (!input.catalogPrefetch || input.toolProfile !== 'read_only')) {
     throw new Error('Local reply guard evaluation requires catalog prefetch and the read_only tool profile')
@@ -109,11 +121,20 @@ export async function runEvalTurn(input: {
   const fixtureExecutor = createFixtureExecutor(input.shop, toolLog)
   const offeredTools: string[] = []
   let latencyMs = 0
+  const modelsUsed: string[] = []
+  const choice = input.lite
+    ? chooseReplyModel({
+        mainModel: input.lite.mainModel, liteModel: input.lite.liteModel, byok: false, shopPinnedModel: false,
+        complexity: routing.complexity, isVip: false, knowledgeMiss: false, upset: looksUpset(userText),
+      })
+    : null
   const wrapped: ModelCaller = async (step) => {
     if (offeredTools.length === 0) offeredTools.push(...step.toolNames)
     const started = Date.now()
     try {
-      const result = await input.modelCaller(step)
+      const onLite = Boolean(input.lite && state.modelName === input.lite.liteModel)
+      if (input.lite) modelsUsed.push(state.modelName)
+      const result = await (onLite && input.lite ? input.lite.liteCaller : input.modelCaller)(step)
       if (result && !result.toolCall) {
         drafts.push(result.text)
         if (input.localReplyGuard) {
@@ -164,7 +185,10 @@ export async function runEvalTurn(input: {
     staticSystemPrompt: systemInstruction,
     dynamicSystemPrompt: '',
     systemInstruction,
-    modelName: 'eval-scripted',
+    modelName: choice ? choice.model : 'eval-scripted',
+    liteActive: choice?.lite || false,
+    mainModelName: input.lite?.mainModel,
+    initialTurns: [{ role: 'user', text: userText }],
     geminiKey: '',
     claudeKey: '',
     openAiKey: '',
@@ -217,6 +241,7 @@ export async function runEvalTurn(input: {
     offeredTools,
     usage: result.usage,
     productsData: result.productsData,
+    ...(input.lite ? { modelsUsed } : {}),
     latencyMs,
   }
 }

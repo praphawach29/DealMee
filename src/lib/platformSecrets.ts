@@ -37,6 +37,7 @@ export interface SecretDef {
 export const SECRET_DEFS: SecretDef[] = [
   { name: 'GEMINI_API_KEY', label: 'Gemini API Key', group: 'ai', secret: true, envAliases: ['GEMINI_KEY'], legacySettingsKey: 'gemini_key', help: 'โมเดลหลักของบอทขาย คลังความรู้ และส่องคู่แข่ง' },
   { name: 'GEMINI_MODEL', label: 'Gemini Model', group: 'ai', secret: false, placeholder: 'gemini-3.8-flash' },
+  { name: 'GEMINI_MODEL_LITE', label: 'Gemini Lite Model', group: 'ai', secret: false, placeholder: 'gemini-3.5-flash-lite', help: 'ว่าง = ปิด ถ้าตั้ง ข้อความทั่วไปใช้รุ่นนี้ ส่วนลูกค้าไม่พอใจ / ไม่มีข้อมูล / VIP / คำตอบที่ตรวจไม่ผ่าน ใช้ Gemini Model' },
   { name: 'GEMINI_THINKING_LEVEL', label: 'Gemini Thinking Level', group: 'ai', secret: false, options: ['low', 'medium', 'high', 'default'], help: 'low ถูกและเร็วที่สุด, default = ไม่ส่งค่า (ให้ Gemini เลือกเอง)' },
   { name: 'OPENAI_API_KEY', label: 'OpenAI API Key', group: 'ai', secret: true, envAliases: ['OPENAI_KEY'], legacySettingsKey: 'openai_key', help: 'สำรองลำดับแรกเมื่อ Gemini ล่ม' },
   { name: 'OPENAI_MODEL', label: 'OpenAI Model', group: 'ai', secret: false },

@@ -45,6 +45,8 @@ import { buildKnowledgeQuery } from '@/lib/ai/knowledgeQuery'
 import { codCloseExample, codObjectionLine, codPaymentInfoLine, codPaymentRule, shopCodEnabled } from '@/lib/ai/codPolicy'
 import { shopSkillsRetrievalEnabled } from '@/lib/ai/shopSkillsRollout'
 import { greetingOnlyReply, promisesHumanFollowUp, shouldBlockGreetingHandoff } from '@/lib/ai/handoffGuard'
+import { chooseReplyModel } from '@/lib/ai/modelRouter'
+import { upsetForRouting } from '@/lib/ai/upsetAlert'
 import { orderPaymentLabel } from '@/lib/orders/paymentState'
 
 // Created on first use so tests can import the planning loop without a database.
@@ -304,6 +306,12 @@ export interface PlanningState {
   productsData?: any[]
   /** Catalog rows (with images) for cards when the reply names products without a catalog tool */
   cardCatalog?: any[]
+  /** This turn is on GEMINI_MODEL_LITE; a draft that fails grounding is retried on mainModelName */
+  liteActive?: boolean
+  mainModelName?: string
+  escalated?: boolean
+  /** The turns the planning loop started from, for a retry on the main model */
+  initialTurns?: PlanningTurn[]
   lastProviderError?: string
   isPlayground?: boolean
   /** The shop runs on its own AI key only (no platform fallback) */
@@ -1542,6 +1550,19 @@ ${historyContext}`
     `[DealMee Brain™] "${userQuery}" | ${routing.complexity} (score ${routing.complexityScore}) | Tools: ${routing.toolSet.length}${isVipCustomer ? ' | VIP customer' : ''} | Stage: ${initialSalesStage}`
   )
 
+  // Lite model for plain turns, the main model for upset customers, knowledge misses, VIPs
+  // and complex turns (modelRouter.ts). Off until GEMINI_MODEL_LITE is set; never for a
+  // shop's own key or model, or a shadow replay.
+  const liteModel = byok || shadowReplay ? '' : (await platformSecret('GEMINI_MODEL_LITE')).trim()
+  const shopPinnedModel = Boolean(shop.custom_ai_model || shop.ai_model)
+  const knowledgeMiss = loadedKnowledge.chunks.length === 0 && loadedKnowledge.text.trim() !== ''
+  const upset = liteModel && !shopPinnedModel ? await upsetForRouting(userQuery, shop.name) : false
+  const modelChoice = chooseReplyModel({
+    mainModel: modelName, liteModel, byok, shopPinnedModel,
+    complexity: routing.complexity, isVip: isVipCustomer, knowledgeMiss, upset,
+  })
+  if (liteModel) console.log(`[ModelRouter] ${modelChoice.model} (${modelChoice.reason})`)
+
   // Prompt size by section, to see what each planning step resends (staticTotal includes products and booking)
   const sectionSizes: Record<string, number> = {
     staticTotal: staticSystemPrompt.length, products: productsContext.length, booking: bookingContext.length,
@@ -1582,7 +1603,10 @@ ${historyContext}`
       staticSystemPrompt,
       dynamicSystemPrompt: `${dynamicSystemPrompt}${modePrompt}`,
       systemInstruction,
-      modelName,
+      modelName: modelChoice.model,
+      liteActive: modelChoice.lite,
+      mainModelName: modelName,
+      initialTurns: [{ role: 'user', text: userQuery, attachments }],
       geminiKey,
       claudeKey,
       openAiKey,
@@ -2040,12 +2064,12 @@ async function correctGroundingReply(
   return { verdict, complete }
 }
 
-async function applyGrounding(state: PlanningState, finalText: string): Promise<string> {
+function groundingInputFor(state: PlanningState, draft: string): GroundingInput {
   const texts = state.groundingTexts || []
   const firstUserTurn = state.turns.find((turn) => turn.role === 'user')
   const customerMessage = firstUserTurn && 'text' in firstUserTurn ? firstUserTurn.text : ''
-  const input: GroundingInput = {
-    draft: finalText,
+  return {
+    draft,
     customerMessage,
     language: state.language === 'en' ? 'en' : 'th',
     chunks: state.groundingChunks || [],
@@ -2055,6 +2079,11 @@ async function applyGrounding(state: PlanningState, finalText: string): Promise<
     catalog: state.groundingCatalog || [],
     hoursEvidence: [state.groundingHoursText || '', ...(state.groundingChunks || []).map((chunk) => chunk.content)],
   }
+}
+
+async function applyGrounding(state: PlanningState, finalText: string): Promise<string> {
+  const input = groundingInputFor(state, finalText)
+  const customerMessage = input.customerMessage
   const original = checkGrounding(input)
   if (original.unsupported?.length) {
     // Log what triggered the check, with personal data removed.
@@ -2322,14 +2351,38 @@ export async function startSalesAgentPlanning(request: SalesAgentRequest): Promi
  * `startSalesAgentPlanning` (with `done: false`) and runs the remaining
  * steps to completion.
  */
-export async function continueSalesAgentPlanning(state: PlanningState): Promise<AgentResult> {
-  let finalText = ''
+/**
+ * A Lite draft the main model should redo: empty, promising an admin, or failing the
+ * grounding check. Only when Lite ran read-only tools, so nothing it did is repeated.
+ */
+export function liteDraftNeedsMainModel(state: PlanningState, finalText: string): boolean {
+  if (!state.liteActive || state.escalated || !state.mainModelName) return false
+  if (!state.toolCallsExecuted.every(({ name }) => SHADOW_READ_TOOLS.has(name) || name === 'search_knowledge_base')) return false
+  const draft = extractStageTag(finalText).text.trim()
+  if (!draft || promisesHumanFollowUp(draft)) return true
+  const verdict = checkGrounding(groundingInputFor(state, draft))
+  return verdict.shouldHandoff || Boolean(verdict.unsupported?.length)
+}
+
+async function runPlanningLoop(state: PlanningState): Promise<string> {
   for (; state.step < planningStepLimit(state); state.step++) {
     const outcome = await runPlanningStep(state)
-    if (outcome.done) {
-      finalText = outcome.finalText
-      break
-    }
+    if (outcome.done) return outcome.finalText
+  }
+  return ''
+}
+
+export async function continueSalesAgentPlanning(state: PlanningState): Promise<AgentResult> {
+  let finalText = await runPlanningLoop(state)
+  if (liteDraftNeedsMainModel(state, finalText)) {
+    console.log(`[ModelRouter] Lite draft failed checks; retrying on ${state.mainModelName}`)
+    state.escalated = true
+    state.modelName = state.mainModelName as string
+    state.turns = [...(state.initialTurns || state.turns.slice(0, 1))]
+    state.step = 0
+    state.toolCallsExecuted = []
+    state.productsData = undefined
+    finalText = await runPlanningLoop(state)
   }
   return finalizeAgentResult(state, finalText)
 }
