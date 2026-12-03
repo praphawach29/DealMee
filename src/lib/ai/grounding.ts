@@ -56,6 +56,7 @@ export const GROUNDING_RULES = `[ข้อเท็จจริงของร�
 - ห้ามสัญญาว่าส่งฟรี รับประกัน ของแท้ ลดราคา หรือตัดรอบเวลา ถ้าข้อมูลร้านไม่ได้เขียนไว้
 - การบอกว่ารับหรือไม่รับเก็บเงินปลายทางต้องตรงกับสวิตช์ COD ของร้านทั้งสองทาง ห้ามสรุปจากคำว่าเก็บปลายทางที่อยู่ในประโยคปฏิเสธ
 - การบอกว่าสินค้าหมดต้องมีผลเช็คสต็อกหรือแคตตาล็อกที่ระบุว่าหมดหรือเหลือ 0 ห้ามเดาจากความจำ
+- ถ้าลูกค้าบอกเวลาที่จะสั่งหรือโอน ให้เทียบกับเวลาตัดรอบของร้าน: ก่อนเวลาตัดรอบส่งรอบนั้น หลังเวลาตัดรอบส่งรอบถัดไป ตอบโดยอ้างเวลาตัดรอบ เช่น "สั่งก่อนบ่ายสองโมงส่งวันนี้ค่ะ"
 - ถ้าลูกค้าขอเวลาที่ไม่อยู่ในรอบว่าง ให้บอกว่ารอบนั้นยังไม่มี แล้วเสนอเฉพาะรอบที่ผลเครื่องมือระบุว่าว่าง ห้ามส่งต่อแอดมินเพียงเพราะเอ่ยเวลาที่ไม่มี
 - ทักทาย ถามความต้องการ ขอชื่อ เบอร์ ที่อยู่ และชวนเลือกสินค้าได้ตามปกติ โดยไม่ต้องอ้างแหล่งข้อมูล
 - ถ้าเป็นคำถามเกี่ยวกับร้าน (สินค้า บริการ ราคา นโยบาย การใช้งาน) แต่ไม่มีข้อมูล ให้บอกอย่างสุภาพว่าจะให้แอดมินช่วยตรวจ แล้วเรียก request_human_agent ห้ามแต่งคำตอบ
@@ -254,9 +255,10 @@ function stripCitations(draft: string): { visible: string; citedChunkIds: string
   return { visible, citedChunkIds }
 }
 
+/** "13:00 น." is a time, not the end of a sentence: the clause after it still belongs to it. */
 function splitSentences(text: string): string[] {
   return text
-    .split(/\n+|(?<=[.!?？])\s+/)
+    .split(/\n+|(?<=[.!?？])(?<!\d\s?น\.)\s+/)
     .map((part) => part.trim())
     .filter(Boolean)
 }
@@ -431,14 +433,41 @@ function sentenceSupported(sentence: string, context: SentenceContext): boolean 
     }
   }
   const stated = OFFER_CUE.test(norm) ? '' : statedByCustomer(asked)
+  // Opening hours come from the business hours or the shop's knowledge, not product text.
+  const sourceFor = (claim: NumberClaim) =>
+    hoursClaim && (claim.time || claim.unit === 'ชั่วโมง' || claim.unit === 'ชม') ? context.hoursEvidence : evidence
+  const customerTime = customerTimeAllowed(norm, claims, hoursClaim, sourceFor) ? withSpokenTimes(asked) : ''
   return claims.every((claim) => {
-    // Opening hours come from the business hours or the shop's knowledge, not product text.
-    const source = hoursClaim && (claim.time || claim.unit === 'ชั่วโมง' || claim.unit === 'ชม') ? context.hoursEvidence : evidence
-    return claimSupported(claim, source) ||
+    return claimSupported(claim, sourceFor(claim)) ||
       (stated !== '' && claimSupported(claim, stated)) ||
+      (claim.time !== null && customerTime !== '' && claimSupported(claim, customerTime)) ||
       quantityAsked(claim, norm, asked) ||
       totalSupported(claim, context.totals)
   })
+}
+
+/** "ถ้าสั่ง…", "หากโอน…", "สั่งตอน 13:00": the time is the customer's own plan, not a shop fact. */
+const CUSTOMER_TIME_CONDITION = /ถ้า|หาก|กรณี|(?:สั่ง|โอน|ชำระ|จ่าย)(?:ซื้อ|เงิน)?\s*(?:ตอน|เวลา|ภายใน)/
+/** A sentence that states the shop's own cut-off or hours cannot borrow the customer's time. */
+const SHOP_TIME_CUE = /ตัดรอบ|รอบส่ง|รอบจัดส่ง/
+
+/**
+ * The customer's own time, even said in a question ("สั่งวันนี้บ่ายโมง ของจะออกวันไหน"),
+ * may be repeated back when the sentence also carries a time the shop confirmed
+ * ("สั่ง 13:00 ทันรอบ 14:00") or is a condition about the customer's order ("ถ้าสั่งภายใน
+ * 13:00 …"). It never supports opening hours or the shop's cut-off on its own.
+ * 3 Dec 2026, JackShop: a correct shipping answer was handed off for repeating 13:00.
+ */
+function customerTimeAllowed(
+  sentence: string,
+  claims: NumberClaim[],
+  hoursClaim: boolean,
+  sourceFor: (claim: NumberClaim) => string,
+): boolean {
+  if (hoursClaim || !claims.some((claim) => claim.time)) return false
+  const shopTimeHere = claims.some((claim) => claim.time && claimSupported(claim, sourceFor(claim)))
+  if (shopTimeHere) return true
+  return !SHOP_TIME_CUE.test(sentence) && CUSTOMER_TIME_CONDITION.test(sentence)
 }
 
 /** "2 ชิ้น" repeats the quantity the customer asked about, unless it states stock. */

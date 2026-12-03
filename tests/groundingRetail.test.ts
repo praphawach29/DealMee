@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
-import { GROUNDING_HANDOFF, checkGrounding, type GroundingInput } from '../src/lib/ai/grounding.ts'
+import { GROUNDING_HANDOFF, GROUNDING_RULES, checkGrounding, type GroundingInput } from '../src/lib/ai/grounding.ts'
 import { codPaymentInfoLine } from '../src/lib/ai/codPolicy.ts'
 
 // Retail test through the Chat Playground, 3 Dec 2026 (JackShop and Sunday Clothing).
@@ -204,4 +204,42 @@ test('the engine puts the COD line in the payment section and passes the catalog
   assert.match(engine, /codPaymentInfoLine\(shop\)/)
   assert.match(engine, /catalog: state\.groundingCatalog/)
   assert.match(engine, /hoursEvidence:/)
+})
+
+// ── Customer's own time ────────────────────────────────────────────────────
+// 3 Dec 2026, JackShop: "สั่งวันนี้บ่ายโมง ของจะออกวันไหน" — the reply repeated the customer's
+// 13:00 next to the 14:00 cut-off and was handed off, because only shop text counted.
+
+test("the customer's time passes beside a shop-confirmed time", () => {
+  const asked = 'สั่งวันนี้บ่ายโมง ของจะออกวันไหนคะ'
+  for (const draft of [
+    'สั่ง 13:00 น. ทันรอบตัด 14:00 น. ค่ะ ของจะออกวันนี้เลยนะคะ',
+    'ร้านตัดรอบส่ง 14:00 น. ค่ะ สั่งตอน 13:00 จึงส่งออกภายในวันนี้ค่ะ',
+  ]) {
+    const verdict = check(draft, asked)
+    assert.equal(verdict.grounded, true, draft)
+    assert.equal(verdict.text, draft)
+  }
+})
+
+test("the customer's time passes in a condition about their own order", () => {
+  const draft = 'ถ้าคุณลูกค้าสั่งซื้อและชำระเงินภายในเวลา 13:00 น. ของจะส่งออกภายในวันนี้ค่ะ'
+  assert.equal(check(draft, 'สั่งวันนี้บ่ายโมง ของจะออกวันไหนคะ').grounded, true)
+})
+
+test("the customer's time never becomes a shop fact on its own", () => {
+  const evidenceTexts = [...JACK_EVIDENCE]
+  const hoursEvidence = ['เวลาทำการ: จันทร์-เสาร์ 10:00-20:00']
+  // A guess turned into opening hours, with or without a condition
+  assert.equal(check('ร้านเปิด 13:00 น. ค่ะ', 'ร้านเปิดบ่ายโมงไหม', { evidenceTexts, hoursEvidence }).grounded, false)
+  assert.equal(check('ถ้ามาตอน 13:00 น. ร้านเปิดให้บริการแล้วค่ะ', 'ไปบ่ายโมงร้านเปิดยัง', { evidenceTexts }).grounded, false)
+  // A time stated as the shop's cut-off
+  assert.equal(check('ร้านตัดรอบส่ง 13:00 น. ค่ะ', 'ตัดรอบบ่ายโมงใช่ไหม').grounded, false)
+  // A time the customer did not say
+  assert.equal(check('ถ้าสั่งภายใน 15:00 น. ส่งวันนี้ค่ะ', 'สั่งวันนี้บ่ายโมง ของจะออกวันไหนคะ').grounded, false)
+})
+
+test('the prompt tells the bot to compare an order time with the cut-off', () => {
+  // 3 Dec 2026: "สั่งบ่ายโมง" was answered "หลังบ่ายโมงส่งวันถัดไป" with a 14:00 cut-off
+  assert.match(GROUNDING_RULES, /เทียบกับเวลาตัดรอบของร้าน/)
 })
