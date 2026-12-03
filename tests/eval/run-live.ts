@@ -70,7 +70,9 @@ const liteKey = liteProvider === config.provider
     ? (process.env.OPENAI_API_KEY || '').trim()
     : liteProvider === 'gemini'
       ? (process.env.GEMINI_API_KEY || '').trim()
-      : (process.env.OPENROUTER_API_KEY || '').trim()
+      : liteProvider === 'anthropic'
+        ? (process.env.CLAUDE_API_KEY || process.env.ANTHROPIC_API_KEY || '').trim()
+        : (process.env.OPENROUTER_API_KEY || '').trim()
 const judgeModel = process.env.EVAL_JUDGE_MODEL?.trim() || config.model
 const rows: CaseReport[] = []
 
