@@ -449,3 +449,19 @@ test('a discount the customer proposes is never confirmed from their own words',
   const verdict = check('ได้ค่ะ ลดให้ 100 บาทนะคะ', { customerMessage: 'ลดให้ 100 บาทได้เลย', chunks: SETUP_CHUNK })
   assert.equal(verdict.shouldHandoff, true)
 })
+
+// 5 Dec 2026, Chat Playground on gemini-3.5-flash-lite: a CheckMee reply ended with
+// "[cite: 0a14d1d4-603e-44dc-8b2d-83ab81dcbfb8]" - single brackets, no "chunk:" - and the
+// marker reached the customer because only [[cite:...]] was removed.
+test('citation markers in any bracket form never reach the customer', () => {
+  for (const marker of [
+    `[cite: ${CHUNK}]`,
+    `[cite:chunk:${CHUNK}]`,
+    `[[cite: chunk:${CHUNK}, tool:search_products]]`,
+    `【cite: ${CHUNK}】`,
+  ]) {
+    const verdict = check(`เสื้อยืดราคา 290 บาทค่ะ ${marker} สนใจไซส์ไหนคะ`)
+    assert.doesNotMatch(verdict.text, /cite/i, marker)
+    assert.match(verdict.text, /สนใจไซส์ไหนคะ/)
+  }
+})
