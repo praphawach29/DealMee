@@ -4,6 +4,7 @@ import { notifyShopAdmin } from '@/lib/billing/ownerAlerts'
 import {
   UPSET_THRESHOLD,
   cooldownOver,
+  createUpsetScorer,
   upsetAlertText,
   upsetProbability,
   upsetRequestBody,
@@ -12,9 +13,23 @@ import {
 import { looksUpset } from '@/lib/ai/modelRouter'
 
 const TYPESAFE_URL = 'https://api.typesafe.ai/v1/systemone'
-const TIMEOUT_MS = 5000
-/** The answer waits on this one, so it gets less time than the alert */
-const ROUTING_TIMEOUT_MS = 2500
+/** The reply waits on this answer when Lite routing is on, so it is kept short */
+const TIMEOUT_MS = 3000
+
+/** TypeSafe's probability for one message, asked once and shared (upsetSignal.ts). null on any failure. */
+const scoreUpset = createUpsetScorer(async (message, shopName, apiKey) => {
+  const res = await fetch(TYPESAFE_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
+    body: JSON.stringify(upsetRequestBody(message, shopName)),
+    signal: AbortSignal.timeout(TIMEOUT_MS),
+  })
+  if (!res.ok) {
+    console.warn(`[UpsetAlert] TypeSafe returned ${res.status}:`, (await res.text()).slice(0, 200))
+    return null
+  }
+  return upsetProbability(await res.json())
+})
 
 /**
  * Whether the reply model should treat this message as upset (see modelRouter.ts).
@@ -25,19 +40,8 @@ export async function upsetForRouting(message: string, shopName?: string | null)
   if (!worthChecking(message)) return false
   const key = await platformSecret('TYPESAFE_API_KEY')
   if (!key) return looksUpset(message)
-  try {
-    const res = await fetch(TYPESAFE_URL, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
-      body: JSON.stringify(upsetRequestBody(message, shopName)),
-      signal: AbortSignal.timeout(ROUTING_TIMEOUT_MS),
-    })
-    if (!res.ok) return null
-    const p = upsetProbability(await res.json())
-    return p === null ? null : p >= UPSET_THRESHOLD
-  } catch {
-    return null
-  }
+  const p = await scoreUpset(message, shopName, key)
+  return p === null ? null : p >= UPSET_THRESHOLD
 }
 
 /**
@@ -69,17 +73,8 @@ export async function alertIfUpset({
       return
     }
 
-    const res = await fetch(TYPESAFE_URL, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
-      body: JSON.stringify(upsetRequestBody(message, shop.name)),
-      signal: AbortSignal.timeout(TIMEOUT_MS),
-    })
-    if (!res.ok) {
-      console.warn(`[UpsetAlert] TypeSafe returned ${res.status}:`, (await res.text()).slice(0, 200))
-      return
-    }
-    const p = upsetProbability(await res.json())
+    // Shared with the reply-model choice: one TypeSafe call per message
+    const p = await scoreUpset(message, shop.name, key)
     if (p === null || p < UPSET_THRESHOLD) {
       console.log(`[UpsetAlert] p=${p === null ? 'no answer' : p.toFixed(2)}, below ${UPSET_THRESHOLD}: no alert`)
       return
