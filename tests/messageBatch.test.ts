@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { BATCH_MAX_SPAN_MS, mergeCustomerTexts, pendingCustomerTurn, supersededTextEvents } from '../src/lib/line/messageBatch.ts'
+import { BATCH_MAX_SPAN_MS, BATCH_WAIT_MS, mergeCustomerTexts, pendingCustomerTurn, supersededTextEvents } from '../src/lib/line/messageBatch.ts'
 
 const at = (seconds: number) => new Date(Date.UTC(2026, 10, 24, 9, 35, 0) + seconds * 1000).toISOString()
 
@@ -65,4 +65,11 @@ test('in one delivery, only the last text from each customer answers', () => {
 test('a trailing command does not silence the messages before it', () => {
   const text = (t: string) => ({ type: 'message', message: { type: 'text', text: t }, source: { userId: 'A' } })
   assert.deepEqual([...supersededTextEvents([text('ถามหน่อย'), text('/ai')])], [])
+})
+
+// 5 Dec 2026: with Lite routing the model answers in about a second, and the 4 s wait was the
+// largest part of a ~7 s reply on LINE. The owner chose 2 s, accepting that messages sent
+// more than ~2 s apart (as in the 24 Nov case, 4 s apart) get separate replies again.
+test('a message waits 2 seconds for the customer to keep typing', () => {
+  assert.equal(BATCH_WAIT_MS, 2000)
 })

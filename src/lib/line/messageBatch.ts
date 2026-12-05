@@ -14,8 +14,12 @@
  * Dependency-free so tests/ can import it directly.
  */
 
-/** How long a message waits for the customer to keep typing. */
-export const BATCH_WAIT_MS = 4000
+/**
+ * How long a message waits for the customer to keep typing. 2 s since 5 Dec 2026 (was 4 s):
+ * with the Lite model answering in about a second, the wait was most of a LINE reply's
+ * delay. Messages sent further apart than this get separate replies.
+ */
+export const BATCH_WAIT_MS = 2000
 
 /** Oldest message, relative to the newest, that can join the same reply. */
 export const BATCH_MAX_SPAN_MS = 2 * 60 * 1000
