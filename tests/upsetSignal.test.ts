@@ -53,3 +53,38 @@ test('the admin alert quotes the message and links to the inbox', () => {
   assert.doesNotMatch(upsetAlertText('x', null, 'u'), /^ลูกค้า: /m)
   assert.ok(upsetAlertText('ก'.repeat(500), null, 'u').includes('…'))
 })
+
+// 4 Dec 2026, production log: every customer message asked TypeSafe twice - once for the
+// admin alert, once for the Lite/main model choice - with the same answer.
+import { createUpsetScorer } from '../src/lib/ai/upsetSignal.ts'
+
+test('one TypeSafe answer serves the alert and the model choice for the same message', async () => {
+  let calls = 0
+  const score = createUpsetScorer(async () => { calls++; return 0.03 })
+  const [alert, routing] = await Promise.all([score('ส่งกี่วันคะ', 'JackShop', 'k'), score('ส่งกี่วันคะ', 'JackShop', 'k')])
+  assert.equal(alert, 0.03)
+  assert.equal(routing, 0.03)
+  assert.equal(await score('ส่งกี่วันคะ', 'JackShop', 'k'), 0.03)
+  assert.equal(calls, 1)
+  await score('ของมาผิดไซส์ แย่มาก', 'JackShop', 'k')
+  await score('ส่งกี่วันคะ', 'Sunday Clothing', 'k')
+  assert.equal(calls, 3)
+})
+
+test('a failed TypeSafe call is shared as no answer, not retried within the same message', async () => {
+  let calls = 0
+  const score = createUpsetScorer(async () => { calls++; throw new Error('timeout') })
+  assert.equal(await score('แย่มาก', 'JackShop', 'k'), null)
+  assert.equal(await score('แย่มาก', 'JackShop', 'k'), null)
+  assert.equal(calls, 1)
+})
+
+test('an answer is reused only for a short while', async () => {
+  let calls = 0
+  let now = 0
+  const score = createUpsetScorer(async () => { calls++; return 0.9 }, { ttlMs: 1000, now: () => now })
+  await score('แย่มาก', 'JackShop', 'k')
+  now = 1500
+  await score('แย่มาก', 'JackShop', 'k')
+  assert.equal(calls, 2)
+})

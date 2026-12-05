@@ -73,3 +73,28 @@ export function upsetAlertText(message: string, customerName: string | null | un
     .filter(Boolean)
     .join('\n')
 }
+
+/**
+ * One TypeSafe answer per message, shared by the admin alert and the reply-model choice.
+ * 4 Dec 2026: both asked TypeSafe separately for every customer message. A failed call is
+ * shared as null (no answer) instead of being retried by the second caller.
+ */
+export function createUpsetScorer(
+  fetcher: (message: string, shopName: string | null | undefined, apiKey: string) => Promise<number | null>,
+  options: { ttlMs?: number; now?: () => number } = {},
+): (message: string, shopName: string | null | undefined, apiKey: string) => Promise<number | null> {
+  const ttlMs = options.ttlMs ?? 2 * 60 * 1000
+  const now = options.now ?? Date.now
+  const answers = new Map<string, { at: number; answer: Promise<number | null> }>()
+  return (message, shopName, apiKey) => {
+    const key = `${shopName || ''}\0${message}`
+    const cached = answers.get(key)
+    if (cached && now() - cached.at < ttlMs) return cached.answer
+    if (answers.size > 200) {
+      for (const [k, v] of answers) if (now() - v.at >= ttlMs) answers.delete(k)
+    }
+    const answer = fetcher(message, shopName, apiKey).catch(() => null)
+    answers.set(key, { at: now(), answer })
+    return answer
+  }
+}

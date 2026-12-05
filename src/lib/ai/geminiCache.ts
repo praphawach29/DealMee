@@ -56,9 +56,54 @@ export async function getGeminiPromptCache(args: {
   const pending = inFlight.get(key)
   if (pending) return pending
 
-  const creation = createCache(key, args).finally(() => inFlight.delete(key))
+  const creation = findOrCreateCache(key, args).finally(() => inFlight.delete(key))
   inFlight.set(key, creation)
   return creation
+}
+
+/**
+ * The name a cache carries, derived from what it holds, so any instance can find it.
+ * 4 Dec 2026: every Vercel instance only remembered the caches it created itself, so two
+ * messages a minute apart each paid about 2 s and a storage charge for a new cache.
+ */
+function displayNameFor(key: string): string {
+  return `dealmee-${key}`
+}
+
+/** A live cache another instance made for the same prompt, tools and model, if there is one. */
+async function findCache(key: string, { apiKey, model }: { apiKey: string; model: string }): Promise<CacheEntry | null> {
+  const wanted = displayNameFor(key)
+  let pageToken = ''
+  for (let page = 0; page < 5; page++) {
+    try {
+      const res = await fetch(`${API_BASE}/cachedContents?key=${apiKey}&pageSize=100${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ''}`)
+      if (!res.ok) return null
+      const data = await res.json()
+      for (const cache of data?.cachedContents || []) {
+        const expiresAt = cache.expireTime ? new Date(cache.expireTime).getTime() : 0
+        if (cache.displayName === wanted && cache.model === `models/${model}` && expiresAt - Date.now() > REUSE_MARGIN_MS) {
+          return { name: cache.name, expiresAt }
+        }
+      }
+      pageToken = data?.nextPageToken || ''
+      if (!pageToken) return null
+    } catch {
+      return null
+    }
+  }
+  return null
+}
+
+async function findOrCreateCache(
+  key: string,
+  args: { apiKey: string; model: string; systemText: string; tools: unknown[] }
+): Promise<string | null> {
+  const found = await findCache(key, args)
+  if (found) {
+    entries.set(key, found)
+    return found.name
+  }
+  return createCache(key, args)
 }
 
 async function createCache(
@@ -71,6 +116,7 @@ async function createCache(
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         model: `models/${model}`,
+        displayName: displayNameFor(key),
         systemInstruction: { parts: [{ text: systemText }] },
         tools,
         ttl: `${TTL_SECONDS}s`,

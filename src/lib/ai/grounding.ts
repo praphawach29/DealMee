@@ -14,7 +14,12 @@
 import type { CatalogFact } from './catalogSnapshot'
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
-const CITE_RE = /\[\[cite:([^\]]*)\]\]/gi
+/**
+ * Citation markers, removed before the customer sees the reply. The prompt asks for
+ * [[cite:chunk:<id>]], but 5 Dec 2026 gemini-3.5-flash-lite wrote "[cite: <id>]" and it
+ * reached a customer, so single brackets, full-width brackets and a bare id count too.
+ */
+const CITE_RE = /(?:\[\[?|【)\s*cite\s*:([^\]】]*)(?:\]\]?|】)/gi
 const CHUNK_BLOCK_RE = /\[chunk_id:\s*([0-9a-f-]{36})\s*\|[^\]]*\]\n?([\s\S]*?)(?=\n\[chunk_id:|$)/gi
 
 /**
@@ -244,7 +249,7 @@ function stripCitations(draft: string): { visible: string; citedChunkIds: string
     .replace(CITE_RE, (_all, body: string) => {
       for (const part of String(body).split(',')) {
         const token = part.trim()
-        const chunk = /^chunk:([0-9a-f-]{36})$/i.exec(token)
+        const chunk = /^(?:chunk:\s*)?([0-9a-f-]{36})$/i.exec(token)
         if (chunk) citedChunkIds.push(chunk[1])
       }
       return ''
