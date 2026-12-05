@@ -45,6 +45,7 @@ import { buildKnowledgeQuery } from '@/lib/ai/knowledgeQuery'
 import { codCloseExample, codObjectionLine, codPaymentInfoLine, codPaymentRule, shopCodEnabled } from '@/lib/ai/codPolicy'
 import { shopSkillsRetrievalEnabled } from '@/lib/ai/shopSkillsRollout'
 import { greetingOnlyReply, promisesHumanFollowUp, shouldBlockGreetingHandoff } from '@/lib/ai/handoffGuard'
+import { replyIgnoresQuestion, stripEchoedQuestion } from '@/lib/ai/ignoredQuestion'
 import { chooseReplyModel } from '@/lib/ai/modelRouter'
 import { upsetForRouting } from '@/lib/ai/upsetAlert'
 import { orderPaymentLabel } from '@/lib/orders/paymentState'
@@ -2328,7 +2329,7 @@ export async function processSalesAgentChat(rawRequest: SalesAgentRequest): Prom
       break
     }
   }
-  const result = await finalizeAgentResult(state, finalText)
+  const result = await finishPlanning(state, finalText)
 
   // Store in cache if no tools were called (simple text response)
   if (cacheOk && shopId && userQuery && result.text && (!result.toolCallsExecuted || result.toolCallsExecuted.length === 0)) {
@@ -2363,25 +2364,32 @@ export async function startSalesAgentPlanning(request: SalesAgentRequest): Promi
   state.step += 1
 
   if (outcome.done) {
-    return { done: true, result: await finalizeAgentResult(state, outcome.finalText) }
+    return { done: true, result: await finishPlanning(state, outcome.finalText) }
   }
   return { done: false, state }
 }
 
+/** The customer's message this turn answers. */
+function customerQuestion(state: PlanningState): string {
+  const turns = state.initialTurns || state.turns
+  for (let i = turns.length - 1; i >= 0; i--) {
+    const turn = turns[i]
+    if (turn.role === 'user' && turn.text) return turn.text
+  }
+  return ''
+}
+
 /**
- * Two-phase entry point #2 — resumes a `PlanningState` returned by
- * `startSalesAgentPlanning` (with `done: false`) and runs the remaining
- * steps to completion.
- */
-/**
- * A Lite draft the main model should redo: empty, promising an admin, or failing the
- * grounding check. Only when Lite ran read-only tools, so nothing it did is repeated.
+ * A Lite draft the main model should redo: empty, not answering the question, promising
+ * an admin, or failing the grounding check. Only when Lite ran read-only tools, so
+ * nothing it did is repeated.
  */
 export function liteDraftNeedsMainModel(state: PlanningState, finalText: string): boolean {
   if (!state.liteActive || state.escalated || !state.mainModelName) return false
   if (!state.toolCallsExecuted.every(({ name }) => SHADOW_READ_TOOLS.has(name) || name === 'search_knowledge_base')) return false
   const draft = extractStageTag(finalText).text.trim()
   if (!draft || promisesHumanFollowUp(draft)) return true
+  if (replyIgnoresQuestion(draft, customerQuestion(state))) return true
   const verdict = checkGrounding(groundingInputFor(state, draft))
   return verdict.shouldHandoff || Boolean(verdict.unsupported?.length)
 }
@@ -2394,8 +2402,23 @@ async function runPlanningLoop(state: PlanningState): Promise<string> {
   return ''
 }
 
+/**
+ * Two-phase entry point #2 — resumes a `PlanningState` returned by
+ * `startSalesAgentPlanning` (with `done: false`) and runs the remaining
+ * steps to completion.
+ */
 export async function continueSalesAgentPlanning(state: PlanningState): Promise<AgentResult> {
-  let finalText = await runPlanningLoop(state)
+  return finishPlanning(state, await runPlanningLoop(state))
+}
+
+/**
+ * Every finished plan ends here, whether the first step answered directly or tools ran:
+ * a failed Lite draft is redone on the main model, then the reply is finalized.
+ * 5 Dec 2026: direct answers skipped the Lite check, so a reply that only repeated the
+ * customer's question reached them.
+ */
+export async function finishPlanning(state: PlanningState, draftText: string): Promise<AgentResult> {
+  let finalText = draftText
   if (liteDraftNeedsMainModel(state, finalText)) {
     console.log(`[ModelRouter] Lite draft failed checks; retrying on ${state.mainModelName}`)
     state.escalated = true
@@ -2406,7 +2429,7 @@ export async function continueSalesAgentPlanning(state: PlanningState): Promise<
     state.productsData = undefined
     finalText = await runPlanningLoop(state)
   }
-  return finalizeAgentResult(state, finalText)
+  return finalizeAgentResult(state, stripEchoedQuestion(finalText, customerQuestion(state)))
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
