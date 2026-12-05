@@ -1046,6 +1046,22 @@ function quotaExceededResult(language: CustomerLanguage): AgentResult {
  * the two call styles.
  */
 
+/**
+ * Starts work now and hands back a function that waits for it. A rejection is held, not
+ * left unhandled, and rethrown where the result is awaited, as if the call happened there.
+ */
+function startEarly<T>(work: () => Promise<T>): () => Promise<T> {
+  const settled = work().then(
+    (value) => ({ ok: true as const, value }),
+    (error: unknown) => ({ ok: false as const, error }),
+  )
+  return async () => {
+    const result = await settled
+    if (!result.ok) throw result.error
+    return result.value
+  }
+}
+
 async function preparePlanningState({
   shop,
   userQuery: rawUserQuery,
@@ -1089,6 +1105,25 @@ async function preparePlanningState({
     : await Promise.all([platformSecret('GEMINI_API_KEY'), platformSecret('CLAUDE_API_KEY'), platformSecret('OPENAI_API_KEY')])
 
   const modelName = shop.custom_ai_model || shop.ai_model || (await platformSecret('GEMINI_MODEL')) || 'gemini-3.8-flash'
+
+  // Lookups that need only the shop, the customer and the message start together here and
+  // are each awaited where the result was used before, so a failure surfaces at the same
+  // point. 4 Dec 2026: run one after another they took most of the 5-6 s before the model.
+  const prepStarted = Date.now()
+  const profileLater = startEarly(() => getCustomerProfileSummary(shop.id, userId))
+  const conversationLater = startEarly(async () => {
+    if (!conversationId) return null
+    const { data } = await db.from('conversations').select('sales_stage, last_message_at').eq('id', conversationId).single()
+    return data
+  })
+  const goldenLater = startEarly(() => retrieveWinningTrajectories({ shopId: shop.id, userQuery, limit: 2 }))
+  const skillsLater = startEarly(() => shopSkillsRetrievalEnabled(shop.features)
+    ? retrieveActiveShopSkills(shop.id, userQuery, 3)
+    : Promise.resolve([] as Awaited<ReturnType<typeof retrieveActiveShopSkills>>))
+  const memoriesLater = startEarly(async () => {
+    const memory = await import('@/lib/ai/agentMemory')
+    return { memory, memories: await memory.retrieveAgentMemories(shop.id, userQuery, 5) }
+  })
 
   // Knowledge is filled in after chat history, from hybrid retrieval
   // (vector + keyword over chunks). A shop with no chunks yet still uses the
@@ -1250,7 +1285,7 @@ async function preparePlanningState({
   // 5. Customer Profile (Customer Memory Graph) — auto-injected, no tool call
   // needed. Fetched once and reused both for the prompt context text below
   // and for the Model Router's VIP check, to avoid querying customer_profiles twice.
-  const customerProfileSummary = await getCustomerProfileSummary(shop.id, userId)
+  const customerProfileSummary = await profileLater()
   const customerProfileContext = shadowReplay
     ? redactPii(formatCustomerProfileContext(customerProfileSummary))
     : formatCustomerProfileContext(customerProfileSummary)
@@ -1467,33 +1502,20 @@ ${paymentInfo}`
   // 5d. Sales Workflow Stage Context
   let initialSalesStage: SalesStage = 'greeting'
   let lastMessageAt: string | null = null
-  if (conversationId) {
-    const { data: convData } = await db
-      .from('conversations')
-      .select('sales_stage, last_message_at')
-      .eq('id', conversationId)
-      .single()
-
-    if (convData) {
-      initialSalesStage = (convData.sales_stage as SalesStage) || 'greeting'
-      lastMessageAt = convData.last_message_at
-    }
+  const convData = await conversationLater()
+  if (convData) {
+    initialSalesStage = (convData.sales_stage as SalesStage) || 'greeting'
+    lastMessageAt = convData.last_message_at
   }
 
   const hoursContext = businessHoursPromptContext(shop.features)
   const salesStageContext = formatSalesStagePromptContext(initialSalesStage) + STAGE_TAG_INSTRUCTION
 
   // 5e. Golden Closers (Few-Shot Winning Sales Trajectories)
-  const goldenTrajectories = await retrieveWinningTrajectories({
-    shopId: shop.id,
-    userQuery,
-    limit: 2,
-  })
+  const goldenTrajectories = await goldenLater()
   const goldenClosersContext = formatGoldenClosersPromptContext(goldenTrajectories)
 
-  const loadedSkills = shopSkillsRetrievalEnabled(shop.features)
-    ? await retrieveActiveShopSkills(shop.id, userQuery, 3)
-    : []
+  const loadedSkills = await skillsLater()
   const skillView = shadowReplay ? shadowSkillContext(loadedSkills, shadowReplay, String(shop.id || '')) : null
   const activeShopSkills = skillView ? skillView.skills : loadedSkills
   const shopSkillsContext = skillView ? skillView.prompt : formatShopSkillsPromptContext(activeShopSkills)
@@ -1511,10 +1533,9 @@ ${paymentInfo}`
   let agentMemoryContext = ''
   let memoryEvidence = ''
   try {
-    const { retrieveAgentMemories, formatAgentMemoryContext, formatGroundingMemory } = await import('@/lib/ai/agentMemory')
-    const memories = await retrieveAgentMemories(shop.id, userQuery, 5)
-    agentMemoryContext = formatAgentMemoryContext(memories)
-    memoryEvidence = formatGroundingMemory(memories)
+    const { memory, memories } = await memoriesLater()
+    agentMemoryContext = memory.formatAgentMemoryContext(memories)
+    memoryEvidence = memory.formatGroundingMemory(memories)
   } catch {
     // Memory is extra context. A lookup failure still lets the turn answer from the catalog and knowledge.
   }
@@ -1562,6 +1583,7 @@ ${historyContext}`
     complexity: routing.complexity, isVip: isVipCustomer, knowledgeMiss, upset,
   })
   if (liteModel) console.log(`[ModelRouter] ${modelChoice.model} (${modelChoice.reason})`)
+  console.log(`[Prep time] ${Date.now() - prepStarted}ms before the first model call`)
 
   // Prompt size by section, to see what each planning step resends (staticTotal includes products and booking)
   const sectionSizes: Record<string, number> = {
