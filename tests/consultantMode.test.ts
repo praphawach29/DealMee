@@ -56,3 +56,10 @@ test('the six thinking steps and the setup mode keep their shape', () => {
   assert.match(CONSULTANT_THINKING, /ขั้นตอนที่ต้องทำตามยาวได้ถึง 15 บรรทัด/)
   assert.match(CONSULTANT_THINKING, /ส่งต่อแอดมิน \(request_human_agent\) เฉพาะเมื่อ/)
 })
+
+test('the setup-mode closing is a guideline, not a sentence to copy', () => {
+  // 4 Dec 2026, production: Flash-Lite ended two setup answers in a row with the prompt's
+  // own example "ลองทำตามขั้นตอนนี้ดูได้เลยค่ะ หน้าจอขึ้นตามนี้ไหมคะ", word for word.
+  assert.doesNotMatch(CONSULTANT_THINKING, /หน้าจอขึ้นตามนี้ไหมคะ|ลองทำตามขั้นตอนนี้ดูได้เลย/)
+  assert.match(CONSULTANT_THINKING, /ห้ามใช้ประโยคเดิมซ้ำ/)
+})
