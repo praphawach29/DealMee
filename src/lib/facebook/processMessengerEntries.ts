@@ -21,6 +21,7 @@ import { processSalesAgentChat, detectIntent } from '@/lib/ai/salesAgentEngine'
 import { incrementUsage } from '@/lib/billing/usage'
 import { upsertCustomerProfile } from '@/lib/customerMemory'
 import { settleSlipImage } from '@/lib/slip/settleSlip'
+import { imageOnlyQuery } from '@/lib/line/messageBatch'
 import {
   isKeywordProductQuery,
   isProductCardSuppressed,
@@ -424,7 +425,8 @@ async function handleMessengerImage(args: {
 
         const agentResult = await processSalesAgentChat({
           shop,
-          userQuery: '',
+          // An empty query made the model answer the previous text question again
+          userQuery: imageOnlyQuery(1),
           attachments: [{
             type: 'image',
             mimeType: res.headers.get('content-type') || 'image/jpeg',

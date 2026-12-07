@@ -2287,7 +2287,9 @@ export async function processSalesAgentChat(rawRequest: SalesAgentRequest): Prom
       priorMessageCount = Number.POSITIVE_INFINITY
     }
   }
-  const cacheOk = Boolean(shopId && userQuery && mayStoreResponseCache({
+  // A reply about the customer's images depends on the images, which the cache key does not see
+  const hasImages = (request.attachments?.length || 0) > 0
+  const cacheOk = Boolean(shopId && userQuery && !hasImages && mayStoreResponseCache({
     features: request.shop?.features,
     query: userQuery || '',
     hasExplicitHistory: hasHistory,

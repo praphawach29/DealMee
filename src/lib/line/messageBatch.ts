@@ -29,34 +29,83 @@ export interface BatchMessage {
   sender_type: string
   message: string | null
   created_at: string
+  /** For a customer image, the platform's message id: the image is downloaded again from it. */
+  platform_message_id?: string | null
+  metadata?: Record<string, unknown> | null
 }
 
 export interface PendingTurn {
-  /** The newest customer message; only its webhook call should answer. */
+  /** The newest customer message the bot will answer; only its webhook call should answer. */
   latestId: string
   /** Customer texts to answer together, oldest first. */
   texts: string[]
+  /** Platform message ids of the customer images to answer together, oldest first. */
+  imageRefs: string[]
+}
+
+/**
+ * Marks a logged customer image that goes to the AI (not a payment slip), so a
+ * burst of images, or images and text, gets one reply. Stored in chat_messages.metadata.
+ *
+ * Seen live (CheckMee, 7 Dec 2026 13:47): a customer sent two screenshots at once and
+ * got two replies, one of them repeating the answer to a question from two days earlier.
+ */
+export const AI_IMAGE_METADATA = { batch: 'image' } as const
+
+/** Text the model gets for a turn with images and no typed question. */
+export function imageOnlyQuery(count: number): string {
+  return `[ลูกค้าส่งรูปภาพ ${count} รูป โดยไม่ได้พิมพ์คำถาม]`
+}
+
+function isAiImage(msg: BatchMessage): boolean {
+  return msg.metadata?.batch === AI_IMAGE_METADATA.batch && Boolean(msg.platform_message_id)
+}
+
+/** A customer text the bot answers: not a command (/ai, /admin-link) or an image placeholder. */
+function answerableText(msg: BatchMessage): string | null {
+  const text = (msg.message || '').trim()
+  if (!text || text.startsWith('/') || /^\[(รูปภาพ|ลูกค้าส่งรูปภาพ)/.test(text)) return null
+  return text
 }
 
 /**
  * The customer messages still waiting for an answer, from messages ordered
- * oldest first. Null when the newest message is not the customer's.
+ * oldest first. Null when the newest message is not the customer's, or none of
+ * the customer's latest messages is one the bot answers.
  */
 export function pendingCustomerTurn(messages: BatchMessage[]): PendingTurn | null {
   const latest = messages[messages.length - 1]
   if (!latest || latest.sender_type !== 'user') return null
   const newestAt = Date.parse(latest.created_at)
+  let latestId: string | null = null
   const texts: string[] = []
+  const imageRefs: string[] = []
   for (let i = messages.length - 1; i >= 0; i--) {
     const msg = messages[i]
     if (msg.sender_type !== 'user') break
     if (Number.isFinite(newestAt) && newestAt - Date.parse(msg.created_at) > BATCH_MAX_SPAN_MS) break
-    const text = (msg.message || '').trim()
-    // Commands (/ai, /admin-link) and image placeholders are handled on their own
-    if (!text || text.startsWith('/') || /^\[รูปภาพ\]$/.test(text)) continue
-    texts.unshift(text)
+    // Commands and payment slips are handled on their own and answer nothing else
+    const text = answerableText(msg)
+    if (text) texts.unshift(text)
+    else if (isAiImage(msg)) imageRefs.unshift(String(msg.platform_message_id))
+    else continue
+    latestId ??= msg.id
   }
-  return { latestId: latest.id, texts }
+  return latestId ? { latestId, texts, imageRefs } : null
+}
+
+/**
+ * True when the reply being prepared for `ownId` must not be sent: a newer customer
+ * message has arrived and its own webhook call answers this one too, or someone
+ * has already replied.
+ *
+ * Checked after the model runs as well as before it: on 3 Dec 2026 two messages
+ * 7 s apart got two replies, because the second one's wait ended while the first
+ * reply was still being written, so it answered both.
+ */
+export function replyIsSuperseded(messages: BatchMessage[], ownId: string): boolean {
+  const turn = pendingCustomerTurn(messages)
+  return !turn || turn.latestId !== ownId
 }
 
 /** One query for the model from a burst of customer messages. */

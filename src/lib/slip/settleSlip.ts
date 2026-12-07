@@ -7,6 +7,7 @@ import { shopSkillsTelemetryEnabled } from '@/lib/ai/shopSkillsRollout'
 import { claimSlipCheck } from '@/lib/billing/planLimits'
 import { verifySlip, checkSlipReceiver, resolveSlipProviderAndKey } from './verifySlip'
 import { readSlipQr, type SlipQr } from './readSlipQr'
+import { AI_IMAGE_METADATA } from '@/lib/line/messageBatch'
 
 const BILLING_URL = `${process.env.NEXT_PUBLIC_APP_URL || 'https://app.dealmee.app'}/dashboard/billing`
 
@@ -23,8 +24,11 @@ export interface SettleSlipInput {
   imageRef: string
   /** Sends a text message to the customer on their own channel */
   sendToCustomer: (text: string) => Promise<void>
-  /** Optional fallback when the image is determined not to be a payment slip */
-  onNotPaymentSlip?: (context: { conv: any }) => Promise<void>
+  /**
+   * Optional fallback when the image is determined not to be a payment slip. The image is
+   * already logged in chat_messages as `imageMessageId`, marked for the AI (AI_IMAGE_METADATA).
+   */
+  onNotPaymentSlip?: (context: { conv: any; imageMessageId: string | null }) => Promise<void>
 }
 
 /**
@@ -51,12 +55,16 @@ export async function settleSlipImage(input: SettleSlipInput): Promise<void> {
   const conv = convRows?.[0] || null
   const customerLabel = conv?.customer_name || userId
 
-  const logCustomerImage = async (detail = '') => {
-    if (!conv?.id) return
-    await supabase.from('chat_messages').insert({
+  const logCustomerImage = async (detail = '', forAi = false): Promise<string | null> => {
+    if (!conv?.id) return null
+    const { data } = await supabase.from('chat_messages').insert({
       conversation_id: conv.id, shop_id: shopId, sender_type: 'user', sender_name: 'ลูกค้า',
       message: `[ลูกค้าส่งรูปภาพ${detail}]`, platform,
-    })
+      // The image itself isn't stored: its platform id lets a batched reply download it again
+      platform_message_id: imageRef || null,
+      ...(forAi ? { metadata: AI_IMAGE_METADATA } : {}),
+    }).select('id').single()
+    return data?.id ?? null
   }
 
   const replyAndLog = async (text: string) => {
@@ -110,7 +118,9 @@ export async function settleSlipImage(input: SettleSlipInput): Promise<void> {
   // question, so answer it without spending a paid slip check
   if (!slipQr && !pendingOrder) {
     if (input.onNotPaymentSlip) {
-      await input.onNotPaymentSlip({ conv })
+      // Logged first so the Inbox shows what the bot is answering
+      const imageMessageId = await logCustomerImage('', true)
+      await input.onNotPaymentSlip({ conv, imageMessageId })
       return
     }
     await logCustomerImage()
@@ -148,14 +158,19 @@ export async function settleSlipImage(input: SettleSlipInput): Promise<void> {
   })
   console.log('[SlipVerify] Verification result:', JSON.stringify({ ...verifyResult, data: undefined }))
 
-  // Keep a trace in the Inbox: the image itself isn't stored, so admins otherwise can't see it
-  await logCustomerImage(verifyResult.success ? ` — สลิปยอด ${Number(verifyResult.amount || 0).toLocaleString('th-TH')} บาท` : '')
-
   // No order waiting for payment and the picture isn't a readable slip: most likely a
   // product photo or a question, so don't answer it as a failed payment
-  if (!pendingOrder && (verifyResult.manualReview || !verifyResult.success)) {
+  const notPayment = !pendingOrder && (verifyResult.manualReview || !verifyResult.success)
+
+  // Keep a trace in the Inbox: the image itself isn't stored, so admins otherwise can't see it
+  const imageMessageId = await logCustomerImage(
+    verifyResult.success ? ` — สลิปยอด ${Number(verifyResult.amount || 0).toLocaleString('th-TH')} บาท` : '',
+    notPayment && Boolean(input.onNotPaymentSlip),
+  )
+
+  if (notPayment) {
     if (input.onNotPaymentSlip) {
-      await input.onNotPaymentSlip({ conv })
+      await input.onNotPaymentSlip({ conv, imageMessageId })
       return
     }
     await replyAndLog(notPaymentReply)
