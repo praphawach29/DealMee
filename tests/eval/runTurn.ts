@@ -97,6 +97,8 @@ export async function runEvalTurn(input: {
   localReplyGuard?: boolean
   /** modelCaller answers as the main model; liteCaller for turns routed to Lite */
   lite?: EvalLiteRouting
+  /** Turn on the finish check (finishCheck.ts); the judge's call goes to modelCaller too */
+  finishCheck?: boolean
 }): Promise<TurnResult> {
   if (input.localReplyGuard && (!input.catalogPrefetch || input.toolProfile !== 'read_only')) {
     throw new Error('Local reply guard evaluation requires catalog prefetch and the read_only tool profile')
@@ -203,6 +205,7 @@ export async function runEvalTurn(input: {
     groundingCatalog: input.catalogPrefetch ? [] : input.shop.products,
     cardCatalog: input.catalogPrefetch ? [] : input.shop.products,
     modelCaller: wrapped,
+    finishCheck: input.finishCheck,
   }
   const prefetchCalls = input.catalogPrefetch ? await prefetchCatalog({
     shopId: state.toolCtx.shopId,
