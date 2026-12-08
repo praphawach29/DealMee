@@ -6,7 +6,7 @@ import { adminPausePayload, isPauseExpired, resumePayload } from '@/lib/inbox/ad
 import { isHandoffRequest } from '@/lib/ai/thaiMatch'
 import { alertIfUpset } from '@/lib/ai/upsetAlert'
 import { verifyLineSignature } from '@/lib/line/signature'
-import { processSalesAgentChat, type AgentResult, detectIntent } from '@/lib/ai/salesAgentEngine'
+import { processSalesAgentChat, type AgentResult, type ImageAttachment, detectIntent } from '@/lib/ai/salesAgentEngine'
 import { incrementUsage, incrementProviderUsage } from '@/lib/billing/usage'
 import { upsertCustomerProfile } from '@/lib/customerMemory'
 import { buildAutoGreeting, isDefaultGreeting } from '@/lib/businessGreeting'
@@ -23,9 +23,45 @@ import {
   resolveChannelProductCards,
 } from '@/lib/ai/productCards'
 import { settleSlipImage } from '@/lib/slip/settleSlip'
-import { BATCH_WAIT_MS, mergeCustomerTexts, pendingCustomerTurn, supersededTextEvents } from '@/lib/line/messageBatch'
+import {
+  BATCH_WAIT_MS,
+  imageOnlyQuery,
+  mergeCustomerTexts,
+  pendingCustomerTurn,
+  replyIsSuperseded,
+  supersededTextEvents,
+  type BatchMessage,
+} from '@/lib/line/messageBatch'
 
 const supabase = createAdminClient()
+
+/** The conversation's latest messages, oldest first, for answering a burst of messages once. */
+async function recentBatchMessages(conversationId: string): Promise<BatchMessage[]> {
+  const { data } = await supabase
+    .from('chat_messages')
+    .select('id, sender_type, message, created_at, platform_message_id, metadata')
+    .eq('conversation_id', conversationId)
+    .order('created_at', { ascending: false })
+    .limit(20)
+  return [...(data || [])].reverse()
+}
+
+/** Downloads customer images from LINE by message id; an image LINE no longer serves is skipped. */
+async function downloadLineImages(messageIds: string[], lineToken: string): Promise<ImageAttachment[]> {
+  const images = await Promise.all(messageIds.map(async (id) => {
+    try {
+      const res = await fetch(`https://api-data.line.me/v2/bot/message/${id}/content`, {
+        headers: { Authorization: `Bearer ${lineToken}` },
+      })
+      if (!res.ok) return null
+      const base64 = Buffer.from(await res.arrayBuffer()).toString('base64')
+      return { type: 'image' as const, mimeType: res.headers.get('content-type') || 'image/jpeg', base64 }
+    } catch {
+      return null
+    }
+  }))
+  return images.filter((image): image is NonNullable<typeof image> => image !== null)
+}
 
 // LINE gets its 200 immediately; this bounds the after() work (AI planning, slip checks)
 export const maxDuration = 60
@@ -437,31 +473,39 @@ async function processLineEvents({
       // message's own webhook call then answers this one too (messageBatch.ts).
       const agentResult = await withLineLoading(userId, lineToken, async () => {
         let userQuery = userText
+        let attachments: ImageAttachment[] | undefined
         if (batchingOn && savedUserMsg?.id) {
           await new Promise((resolve) => setTimeout(resolve, BATCH_WAIT_MS))
-          const { data: recent } = await supabase
-            .from('chat_messages')
-            .select('id, sender_type, message, created_at')
-            .eq('conversation_id', conv.id)
-            .order('created_at', { ascending: false })
-            .limit(20)
-          const turn = pendingCustomerTurn([...(recent || [])].reverse())
-          if (turn && turn.latestId !== savedUserMsg.id) {
-            console.log(`[Webhook] Batching: newer message ${turn.latestId} answers for ${savedUserMsg.id}`)
+          const recent = await recentBatchMessages(conv.id)
+          const turn = pendingCustomerTurn(recent)
+          if (replyIsSuperseded(recent, savedUserMsg.id)) {
+            console.log(`[Webhook] Batching: newer message ${turn?.latestId ?? '(already answered)'} answers for ${savedUserMsg.id}`)
             return null
           }
           if (turn && turn.texts.length > 1) {
             userQuery = mergeCustomerTexts(turn.texts)
             console.log(`[Webhook] Batching: answering ${turn.texts.length} messages together in ${conv.id}`)
           }
+          // Images sent just before this text are answered with it, not on their own
+          if (turn && turn.imageRefs.length > 0 && lineToken) {
+            attachments = await downloadLineImages(turn.imageRefs, lineToken)
+            console.log(`[Webhook] Batching: answering ${attachments.length} image(s) with the text in ${conv.id}`)
+          }
         }
-        return processSalesAgentChat({
+        const result = await processSalesAgentChat({
           shop,
           userQuery,
+          ...(attachments?.length ? { attachments } : {}),
           userId,
           conversationId: conv.id,
           supabaseClient: supabase,
         })
+        // A message that arrived while this reply was being written answers for this one
+        if (batchingOn && savedUserMsg?.id && replyIsSuperseded(await recentBatchMessages(conv.id), savedUserMsg.id)) {
+          console.log(`[Webhook] Batching: dropping the reply to ${savedUserMsg.id}, a newer message answers it`)
+          return null
+        }
+        return result
       })
       if (!agentResult) continue
 
@@ -895,28 +939,64 @@ async function verifySlipAndNotify({
       },
       imageRef: messageId,
       sendToCustomer: (text) => sendLinePush(userId, text, lineToken),
-      onNotPaymentSlip: async ({ conv }) => {
-        const features = (shop.features as Record<string, boolean>) || {}
+      onNotPaymentSlip: async ({ conv: slipConv, imageMessageId }) => {
+        const features = (shop.features as Record<string, any>) || {}
         const isAutoReplyEnabled = features.auto_reply !== false && botMayReplyNow(features)
-        if (!isAutoReplyEnabled || !conv?.id) {
+        if (!isAutoReplyEnabled || !slipConv?.id) {
           const notPaymentReply = 'ได้รับรูปภาพเรียบร้อยแล้วค่ะ 😊 หากสนใจสินค้าในรูป หรือมีชื่อรุ่น/รายละเอียดที่ต้องการ พิมพ์สอบถามแอดมินได้เลยนะคะ หรือหากเป็นสลิปโอนเงิน แอดมินจะรีบตรวจสอบและแจ้งผลให้ทันทีค่ะ 🙏'
           await sendLinePush(userId, notPaymentReply, lineToken)
           return
         }
 
+        // settleSlip only reads id and name: status and ai_mode decide whether the bot answers
+        const { data: fullConv } = await supabase
+          .from('conversations')
+          .select('id, status, ai_mode, paused_until')
+          .eq('id', slipConv.id)
+          .single()
+        const conv = fullConv || slipConv
+        if (conv.status === 'human' && !(await isPauseExpired(supabase, conv))) {
+          console.log(`[Webhook] Skipping AI reply to an image from ${userId} (Admin Takeover active)`)
+          return
+        }
+
+        // Several images, or images and a text, sent together get one reply from the newest
+        let userQuery = imageOnlyQuery(1)
+        let attachments: ImageAttachment[] = [{ type: 'image', mimeType, base64: imageBase64 }]
+        const batchingOn = features.message_batching !== false && Boolean(imageMessageId)
+        if (batchingOn && imageMessageId) {
+          await new Promise((resolve) => setTimeout(resolve, BATCH_WAIT_MS))
+          const recent = await recentBatchMessages(conv.id)
+          const turn = pendingCustomerTurn(recent)
+          if (replyIsSuperseded(recent, imageMessageId)) {
+            console.log(`[Webhook] Batching: newer message ${turn?.latestId ?? '(already answered)'} answers for image ${imageMessageId}`)
+            return
+          }
+          if (turn) {
+            const others = turn.imageRefs.filter((ref) => ref !== messageId)
+            if (others.length > 0) attachments = [...(await downloadLineImages(others, lineToken)), ...attachments]
+            userQuery = turn.texts.length > 0 ? mergeCustomerTexts(turn.texts) : imageOnlyQuery(attachments.length)
+            if (attachments.length > 1 || turn.texts.length > 0) {
+              console.log(`[Webhook] Batching: answering ${attachments.length} image(s) and ${turn.texts.length} text(s) together in ${conv.id}`)
+            }
+          }
+        }
+
         const { processSalesAgentChat } = await import('@/lib/ai/salesAgentEngine')
         const agentResult = await processSalesAgentChat({
           shop,
-          userQuery: '',
-          attachments: [{
-            type: 'image',
-            mimeType,
-            base64: imageBase64,
-          }],
+          userQuery,
+          attachments,
           userId,
           conversationId: conv.id,
           supabaseClient: supabase,
         })
+
+        // A message that arrived while this reply was being written answers for this one
+        if (batchingOn && imageMessageId && replyIsSuperseded(await recentBatchMessages(conv.id), imageMessageId)) {
+          console.log(`[Webhook] Batching: dropping the reply to image ${imageMessageId}, a newer message answers it`)
+          return
+        }
 
         if (conv.ai_mode === 'copilot') {
           return

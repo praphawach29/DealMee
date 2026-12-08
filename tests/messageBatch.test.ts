@@ -1,6 +1,15 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { BATCH_MAX_SPAN_MS, BATCH_WAIT_MS, mergeCustomerTexts, pendingCustomerTurn, supersededTextEvents } from '../src/lib/line/messageBatch.ts'
+import {
+  AI_IMAGE_METADATA,
+  BATCH_MAX_SPAN_MS,
+  BATCH_WAIT_MS,
+  imageOnlyQuery,
+  mergeCustomerTexts,
+  pendingCustomerTurn,
+  replyIsSuperseded,
+  supersededTextEvents,
+} from '../src/lib/line/messageBatch.ts'
 
 const at = (seconds: number) => new Date(Date.UTC(2026, 10, 24, 9, 35, 0) + seconds * 1000).toISOString()
 
@@ -72,4 +81,65 @@ test('a trailing command does not silence the messages before it', () => {
 // more than ~2 s apart (as in the 24 Nov case, 4 s apart) get separate replies again.
 test('a message waits 2 seconds for the customer to keep typing', () => {
   assert.equal(BATCH_WAIT_MS, 2000)
+})
+
+const aiImage = (id: string, lineId: string, seconds: number) => ({
+  id, sender_type: 'user', message: '[ลูกค้าส่งรูปภาพ]', created_at: at(seconds),
+  platform_message_id: lineId, metadata: { ...AI_IMAGE_METADATA },
+})
+
+test('two images sent together are answered once, by the newer one, with both images', () => {
+  // CheckMee, 7 Dec 2026 13:47: two screenshots at once got two replies, one of them
+  // repeating the answer to a question from 5 Dec
+  const messages = [
+    { id: 'b0', sender_type: 'bot', message: 'ได้ค่ะ', created_at: at(-60) },
+    aiImage('i1', 'L1', 0),
+    aiImage('i2', 'L2', 0.3),
+  ]
+  const turn = pendingCustomerTurn(messages)
+  assert.equal(turn?.latestId, 'i2')
+  assert.deepEqual(turn?.imageRefs, ['L1', 'L2'])
+  assert.deepEqual(turn?.texts, [])
+  assert.equal(replyIsSuperseded(messages, 'i1'), true)
+  assert.equal(replyIsSuperseded(messages, 'i2'), false)
+})
+
+test('a text sent right after an image answers both', () => {
+  const turn = pendingCustomerTurn([aiImage('i1', 'L1', 0), { id: 'u1', sender_type: 'user', message: 'อนุมัติยังไงคะ', created_at: at(1) }])
+  assert.equal(turn?.latestId, 'u1')
+  assert.deepEqual(turn?.imageRefs, ['L1'])
+  assert.deepEqual(turn?.texts, ['อนุมัติยังไงคะ'])
+})
+
+test('a payment slip or a command does not silence the message before it', () => {
+  const messages = [
+    { id: 'u1', sender_type: 'user', message: 'ถามหน่อยค่ะ', created_at: at(0) },
+    { id: 's1', sender_type: 'user', message: '[ลูกค้าส่งรูปภาพ — สลิปยอด 500 บาท]', created_at: at(1), platform_message_id: 'L9' },
+    { id: 'c1', sender_type: 'user', message: '/ai', created_at: at(2) },
+  ]
+  assert.equal(pendingCustomerTurn(messages)?.latestId, 'u1')
+  assert.deepEqual(pendingCustomerTurn(messages)?.imageRefs, [])
+  assert.equal(replyIsSuperseded(messages, 'u1'), false)
+})
+
+test('a reply written while a newer message arrived is dropped', () => {
+  // CheckMee, 3 Dec 2026: messages 7 s apart; the second one's wait ended while the first
+  // reply was still being written, so both replies went out
+  const whileWriting = [
+    { id: 'u1', sender_type: 'user', message: 'ตั้งแบบยืดหยุ่นไว้', created_at: at(0) },
+    { id: 'u2', sender_type: 'user', message: 'แต่ก็ไม่เห็นจะหักเลยค่ะ', created_at: at(7) },
+  ]
+  assert.equal(replyIsSuperseded(whileWriting, 'u1'), true)
+  assert.equal(replyIsSuperseded(whileWriting, 'u2'), false)
+})
+
+test('a reply is dropped when someone has already answered after it', () => {
+  assert.equal(replyIsSuperseded([
+    { id: 'u1', sender_type: 'user', message: 'ก', created_at: at(0) },
+    { id: 'b1', sender_type: 'bot', message: 'ตอบแล้ว', created_at: at(5) },
+  ], 'u1'), true)
+})
+
+test('an image with no typed question tells the model so, instead of an empty query', () => {
+  assert.equal(imageOnlyQuery(2), '[ลูกค้าส่งรูปภาพ 2 รูป โดยไม่ได้พิมพ์คำถาม]')
 })
