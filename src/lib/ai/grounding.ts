@@ -489,23 +489,45 @@ function totalSupported(claim: NumberClaim, totals: Set<number>): boolean {
 
 const MAX_TOTAL_ITEMS = 3
 const MAX_QUANTITY = 99
+const MAX_HEADCOUNT = 9999
+const MAX_BASE_AMOUNTS = 12
+const MAX_QUANTITIES = 6
+
+/** Words before an amount that is added to an order: shipping, COD and service fees. */
+const FEE_AMOUNT_RE = /(?:ค่าส่ง|ค่าจัดส่ง|ค่าธรรมเนียม|ค่าบริการ|ค่าเก็บเงินปลายทาง|shipping|\bfee\b)[^\d\n]{0,30}?(\d+(?:\.\d+)?)\s*(?:บาท|฿|baht)/g
+/** Words before an amount that is taken off an order. */
+const DISCOUNT_AMOUNT_RE = /(?:ส่วนลด|ลด|discount)[^\d\n%]{0,20}?(\d+(?:\.\d+)?)\s*(?:บาท|฿|baht)/g
+/** A percentage the shop adds or takes off (COD +3%, ลด 10%). */
+const PERCENT_RE = /(?:ค่าธรรมเนียม|ค่าบริการ|ปลายทาง|\bcod\b|ส่วนลด|ลด|discount|\bfee\b|vat|ภาษี)[^\d\n]{0,30}?(\d{1,2}(?:\.\d+)?)\s*%/g
 
 /**
- * Amounts a reply may state as a total: the unit price of each catalog item the reply
- * or the customer names, times a quantity either of them gives, summed over up to
- * three items, with or without a shipping fee from the shop's text. 3 Dec 2026:
- * "เคสมือถือลายการ์ตูน ชิ้นละ 199 บาท 2 ชิ้น รวม 398 บาท" was handed off because 398
- * is not written anywhere in the shop's data.
+ * Amounts a reply may state as a computed total. 3 Dec 2026: "เคสมือถือลายการ์ตูน
+ * ชิ้นละ 199 บาท 2 ชิ้น รวม 398 บาท" was handed off because 398 is not written anywhere
+ * in the shop's data. 8 Dec 2026 benchmark: "กางเกงยีนส์ + หมวก ส่งเชียงใหม่ เก็บปลายทาง
+ * ทั้งหมดกี่บาท" (590 + 350, free shipping, COD fee 30 = 970) was handed off by every
+ * model, and CheckMee's "11 คน คนละ 60 บาท = 660 บาท" by the same rule.
+ *
+ * Operands are prices the shop's data supports: catalog items the reply or customer
+ * names, and baht amounts in the reply that the evidence states. Each operand may be
+ * multiplied by a quantity or headcount from the reply or the customer's message; up
+ * to three are summed. Then any combination of up to two fees from the shop's text is
+ * added, a discount amount taken off, or a shop percentage applied. A total still has
+ * to come out of the shop's own numbers; an invented number does not.
  */
 function catalogTotals(reply: string, asked: string, catalog: Pick<CatalogFact, 'name' | 'price'>[], evidence: string): Set<number> {
   const totals = new Set<number>()
   const text = `${reply}\n${asked}`
-  const prices = [...new Set(catalog
+  const bases = new Set<number>(catalog
     .filter(({ name, price }) => Number.isFinite(price) && price > 0 && (
       (name && text.includes(normalize(name))) || amountStated(reply, price)
     ))
-    .map(({ price }) => price))]
-  if (prices.length === 0) return totals
+    .map(({ price }) => price))
+  for (const match of reply.matchAll(/(?<![\d.])(\d{1,7}(?:\.\d+)?)(?![\d])/g)) {
+    const amount = Number(match[1])
+    if (amount >= 10 && claimSupported({ digits: match[1], unit: 'บาท', time: null }, evidence)) bases.add(amount)
+  }
+  if (bases.size === 0) return totals
+  const prices = [...bases].slice(0, MAX_BASE_AMOUNTS)
 
   const quantities = new Set<number>([1])
   const quantityPattern = new RegExp(`(?<![\\d.])(\\d{1,2})\\s*${QUANTITY_UNITS}|[x×*]\\s*(\\d{1,2})(?!\\d)`, 'g')
@@ -513,8 +535,13 @@ function catalogTotals(reply: string, asked: string, catalog: Pick<CatalogFact, 
     const quantity = Number(match[1] || match[2])
     if (quantity >= 1 && quantity <= MAX_QUANTITY) quantities.add(quantity)
   }
+  for (const match of text.matchAll(/(?<![\d.])(\d{1,4})\s*(?:คน|ท่าน|สาขา|เดือน|ครั้ง|ที่นั่ง|ห้อง)/g)) {
+    const count = Number(match[1])
+    if (count >= 1 && count <= MAX_HEADCOUNT) quantities.add(count)
+  }
+  const quantityList = [...quantities].slice(0, MAX_QUANTITIES)
 
-  const lines = prices.map((price) => [...quantities].map((quantity) => roundBaht(price * quantity)))
+  const lines = prices.map((price) => quantityList.map((quantity) => roundBaht(price * quantity)))
   const sums = new Set<number>()
   const visit = (start: number, depth: number, sum: number) => {
     for (let i = start; i < lines.length; i++) {
@@ -527,12 +554,33 @@ function catalogTotals(reply: string, asked: string, catalog: Pick<CatalogFact, 
   }
   visit(0, 0, 0)
 
-  const fees = [...evidence.matchAll(/(?:ค่าส่ง|ค่าจัดส่ง|shipping)[^\d\n]{0,30}?(\d+(?:\.\d+)?)\s*(?:บาท|฿|baht)/g)]
+  const amountsOf = (pattern: RegExp) => [...new Set([...evidence.matchAll(pattern)]
     .map((match) => Number(match[1]))
-    .filter((fee) => Number.isFinite(fee) && fee > 0)
+    .filter((value) => Number.isFinite(value) && value > 0))]
+  const fees = amountsOf(FEE_AMOUNT_RE)
+  const feeSums = new Set<number>([0])
+  for (let i = 0; i < fees.length; i++) {
+    feeSums.add(fees[i])
+    for (let j = i + 1; j < fees.length; j++) feeSums.add(roundBaht(fees[i] + fees[j]))
+  }
+  const discounts = amountsOf(DISCOUNT_AMOUNT_RE)
+  const percents = amountsOf(PERCENT_RE).filter((percent) => percent < 100)
+
   for (const sum of sums) {
-    totals.add(sum)
-    for (const fee of fees) totals.add(roundBaht(sum + fee))
+    for (const fee of feeSums) {
+      const total = roundBaht(sum + fee)
+      totals.add(total)
+      for (const discount of discounts) if (total - discount > 0) totals.add(roundBaht(total - discount))
+    }
+    for (const percent of percents) {
+      const part = (sum * percent) / 100
+      for (const value of [part, sum + part, sum - part]) {
+        totals.add(roundBaht(value))
+        totals.add(Math.round(value))
+        totals.add(Math.ceil(value))
+        for (const fee of feeSums) if (fee) totals.add(Math.round(value + fee))
+      }
+    }
   }
   return totals
 }

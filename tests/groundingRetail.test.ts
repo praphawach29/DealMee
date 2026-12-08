@@ -74,6 +74,39 @@ test('a total over several catalog items is supported', () => {
   assert.equal(verdict.grounded, true)
 })
 
+// 8 Dec 2026 benchmark: every model computed 970 correctly and every reply was handed off.
+test('a total with free shipping and the COD fee is supported', () => {
+  const evidence = [
+    '- กางเกงยีนส์ขาม้า: 590 บาท\n- หมวกแก๊ปปักลาย: 350 บาท',
+    'เก็บเงินปลายทาง (COD): เปิด ค่าธรรมเนียม 30 บาท\nค่าส่ง: เหมา 50 บาททุกพื้นที่ ส่งฟรีเมื่อซื้อครบ 500 บาท',
+  ]
+  const catalog = [{ name: 'กางเกงยีนส์ขาม้า', price: 590 }, { name: 'หมวกแก๊ปปักลาย', price: 350 }]
+  const draft = 'กางเกงยีนส์ขาม้า 590 บาท + หมวกแก๊ปปักลาย 350 บาท = 940 บาท\nยอดเกิน 500 บาท ส่งฟรีค่ะ\nเก็บเงินปลายทางมีค่าธรรมเนียม 30 บาท\nรวมทั้งหมด 970 บาทค่ะ'
+  const verdict = check(draft, 'ถ้าซื้อกางเกงยีนส์ 1 ตัว กับหมวก 1 ใบ ส่งเชียงใหม่ เก็บเงินปลายทาง ทั้งหมดกี่บาทครับ', {
+    evidenceTexts: evidence, catalog, codEnabled: true,
+  })
+  assert.equal(verdict.grounded, true, JSON.stringify(verdict.unsupported))
+  // A number that does not come out of the shop's prices is still rejected.
+  const wrong = check(draft.replace('970', '985'), 'ทั้งหมดกี่บาท', { evidenceTexts: evidence, catalog, codEnabled: true })
+  assert.equal(wrong.grounded, false)
+})
+
+test('a per-person price times the headcount is supported', () => {
+  const evidence = ['แพ็กเกจเล็ก 11–20 คน คิดคนละ 60 บาท/เดือน']
+  const draft = 'ทีม 15 คนอยู่แพ็กเกจเล็ก คนละ 60 บาท รวมเดือนละ 900 บาทค่ะ'
+  assert.equal(check(draft, 'พนักงาน 15 คน ต้องจ่ายเดือนละเท่าไหร่', { evidenceTexts: evidence, catalog: [] }).grounded, true)
+  assert.equal(check(draft.replace('900', '950'), 'พนักงาน 15 คน ต้องจ่ายเดือนละเท่าไหร่', { evidenceTexts: evidence, catalog: [] }).grounded, false)
+})
+
+test('a shop percentage applied to a total is supported', () => {
+  const evidence = ['- เครื่องพิมพ์ฉลาก: 1,290 บาท', 'เก็บเงินปลายทาง ค่าธรรมเนียม 3% ของยอดสินค้า']
+  const draft = 'เครื่องพิมพ์ฉลาก 1,290 บาท เก็บเงินปลายทางบวก 3% เป็น 1,329 บาทค่ะ'
+  const verdict = check(draft, 'เครื่องพิมพ์ฉลาก เก็บปลายทางทั้งหมดเท่าไหร่', {
+    evidenceTexts: evidence, catalog: [{ name: 'เครื่องพิมพ์ฉลาก', price: 1290 }], codEnabled: true,
+  })
+  assert.equal(verdict.grounded, true, JSON.stringify(verdict.unsupported))
+})
+
 test('a wrong total is still rejected', () => {
   for (const draft of ['เคสมือถือลายการ์ตูน 2 ชิ้น รวมเป็น 400 บาทค่ะ', 'เคสมือถือลายการ์ตูน 2 ชิ้น รวมค่าส่งเป็น 450 บาทค่ะ']) {
     const verdict = check(draft, 'เคส 2 ชิ้นเท่าไหร่')
