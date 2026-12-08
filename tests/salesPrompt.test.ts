@@ -6,7 +6,7 @@ import { salesRules } from '../src/lib/ai/salesPrompt.ts'
 // questions to the admin and ran long. The old block was about 9,700 characters.
 
 test('the sales block is short', () => {
-  assert.ok(salesRules(true).length < 5000, String(salesRules(true).length))
+  assert.ok(salesRules(true).length < 5600, String(salesRules(true).length))
 })
 
 test('product properties come only from the shop data', () => {

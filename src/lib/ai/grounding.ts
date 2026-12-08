@@ -100,6 +100,11 @@ export interface GroundingInput {
    */
   catalog?: Pick<CatalogFact, 'name' | 'price'>[]
   /**
+   * The customer's earlier messages in this chat. Only the quantities in them count toward a
+   * total: "เสื้อ 2 ตัว ... ทั้งหมดกี่บาท" then "โอเค เอาเลย" still means 2.
+   */
+  recentCustomerText?: string
+  /**
    * Business hours and the shop's own knowledge. Opening-hours claims are checked
    * against this only, never against product text. Omit it to use all evidence.
    */
@@ -202,7 +207,7 @@ export function checkGrounding(input: GroundingInput): GroundingVerdict {
     hoursEvidence: input.hoursEvidence ? withSpokenTimes(normalize(input.hoursEvidence.join('\n'))) : evidence,
     codEnabled: input.codEnabled,
     asked,
-    totals: catalogTotals(normalize(visible), asked, input.catalog || [], evidence),
+    totals: catalogTotals(normalize(visible), `${asked}\n${normalize(input.recentCustomerText || '')}`, input.catalog || [], evidence),
   }
   const unsupported = factSentences.filter((sentence) => !sentenceSupported(sentence, context))
   const supported = factSentences.filter((sentence) => !unsupported.includes(sentence))
@@ -432,6 +437,10 @@ function sentenceSupported(sentence: string, context: SentenceContext): boolean 
         if (!countSupported(match[1], evidence, asked)) return false
         continue
       }
+      // A spec number the shop wrote with the same word after it ("304 ฟู้ดเกรด") is not a price.
+      // 8 Dec 2026 scenario test: a correct water-bottle spec was handed off for this.
+      const nextWord = after.trimStart().slice(0, 4)
+      if (nextWord && !/^(?:บาท|฿|baht|\.|-|\)|$)/.test(nextWord) && evidence.includes(`${match[1]} ${nextWord}`)) continue
       if (!claims.some((claim) => claim.digits === match[1])) {
         claims.push({ digits: match[1], unit: 'บาท', time: null })
       }

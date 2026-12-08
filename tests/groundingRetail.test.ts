@@ -133,6 +133,24 @@ test('an abbreviated unit matches the shop text', () => {
   assert.equal(check('กระบอกน้ำสแตนเลส (320 บาท) เก็บความเย็นได้ 48 ชม.', 'แนะนำของขวัญ', { evidenceTexts: evidence, catalog }).grounded, false)
 })
 
+test('a spec number the shop wrote is not read as a price', () => {
+  const evidence = ['- กระบอกน้ำสแตนเลส: 320 บาท\n  กระบอกน้ำสแตนเลส 304 ฟู้ดเกรด เก็บความเย็นได้ 24 ชั่วโมง']
+  const catalog = [{ name: 'กระบอกน้ำสแตนเลส', price: 320 }]
+  assert.equal(check('กระบอกน้ำสแตนเลส (320 บาท) สแตนเลส 304 ฟู้ดเกรด เก็บความเย็นได้ 24 ชม.', 'ของขวัญให้แม่', { evidenceTexts: evidence, catalog }).grounded, true)
+  assert.equal(check('กระบอกน้ำสแตนเลส (320 บาท) สแตนเลส 316 ฟู้ดเกรด', 'ของขวัญให้แม่', { evidenceTexts: evidence, catalog }).grounded, false)
+})
+
+test('a total may use the quantity from an earlier customer message', () => {
+  const evidence = ['- เสื้อยืดลายการ์ตูน: 259 บาท', 'เก็บเงินปลายทาง (COD): เปิด ค่าธรรมเนียม 30 บาท\nค่าส่ง: เหมา 50 บาท ส่งฟรีเมื่อซื้อครบ 500 บาท']
+  const catalog = [{ name: 'เสื้อยืดลายการ์ตูน', price: 259 }]
+  const draft = 'เปิดออเดอร์เก็บเงินปลายทาง ยอดรวม 548 บาทให้เลยค่ะ'
+  assert.equal(check(draft, 'โอเคค่ะ เอาเลย', { evidenceTexts: evidence, catalog, codEnabled: true }).grounded, false)
+  assert.equal(check(draft, 'โอเคค่ะ เอาเลย', {
+    evidenceTexts: evidence, catalog, codEnabled: true,
+    recentCustomerText: 'เสื้อยืดลายการ์ตูน 2 ตัว เก็บปลายทางได้ไหมคะ ทั้งหมดกี่บาท\nโอเคค่ะ เอาเลย',
+  }).grounded, true)
+})
+
 test('a wrong total is still rejected', () => {
   for (const draft of ['เคสมือถือลายการ์ตูน 2 ชิ้น รวมเป็น 400 บาทค่ะ', 'เคสมือถือลายการ์ตูน 2 ชิ้น รวมค่าส่งเป็น 450 บาทค่ะ']) {
     const verdict = check(draft, 'เคส 2 ชิ้นเท่าไหร่')

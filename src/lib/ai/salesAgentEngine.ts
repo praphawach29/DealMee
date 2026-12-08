@@ -338,6 +338,8 @@ export interface PlanningState {
   groundingCatalog?: Pick<CatalogFact, 'id' | 'name' | 'price'>[]
   /** The shop's business hours. Opening-hours claims are checked against this and the knowledge chunks only. */
   groundingHoursText?: string
+  /** The customer's earlier messages, for quantities a total in the reply depends on. */
+  groundingRecentCustomerText?: string
   /** Set only by tests and the live eval runner. Production leaves this empty. */
   modelCaller?: ModelCaller
   /** Shadow replay: no channel send, no shop writes, shorter tool loop. */
@@ -1601,6 +1603,7 @@ ${historyContext}`
         .filter(({ name, price }) => typeof name === 'string' && price != null && Number.isFinite(Number(price)))
         .map(({ id, name, price }) => ({ id, name, price: Number(price) })),
       groundingHoursText: hoursContext,
+      groundingRecentCustomerText: recentCustomerMessages.slice(-6).join('\n'),
       groundingTexts: [
         productsContext,
         paymentInfo,
@@ -1977,6 +1980,9 @@ function salvageTruncatedText(text: string): string {
  */
 function toPlainText(text: string): string {
   return text
+    // An internal tag the model wrote in the wrong shape ([[tool:check_order_status]] instead of
+    // [[stage:...]]) is never for the customer. 8 Dec 2026 scenario test: one reached the reply.
+    .replace(/[ \t]*\[\[[a-z_]+:[^\]\n]*\]\][ \t]*/gi, '')
     .replace(/\*\*([\s\S]+?)\*\*/g, '$1')
     .replace(/(?<!\*)\*(?!\s)([^*\n]+?)(?<!\s)\*(?!\*)/g, '$1')
     .replace(/__([\s\S]+?)__/g, '$1')
@@ -2056,6 +2062,7 @@ function groundingInputFor(state: PlanningState, draft: string): GroundingInput 
     codEnabled: shopCodEnabled(state.shop),
     catalog: state.groundingCatalog || [],
     hoursEvidence: [state.groundingHoursText || '', ...(state.groundingChunks || []).map((chunk) => chunk.content)],
+    recentCustomerText: state.groundingRecentCustomerText,
   }
 }
 
