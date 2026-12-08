@@ -61,6 +61,9 @@ import { chooseReplyModel } from '@/lib/ai/modelRouter'
 import { upsetForRouting } from '@/lib/ai/upsetAlert'
 import { orderPaymentLabel } from '@/lib/orders/paymentState'
 
+/** A replay masks personal data but keeps order numbers so order lookups still work. */
+const REPLAY_REDACTION = { keepDocumentNumbers: true }
+
 // Created on first use so tests can import the planning loop without a database.
 let engineSupabaseClient: SupabaseClient | null = null
 function engineSupabase(): SupabaseClient {
@@ -1102,7 +1105,7 @@ async function preparePlanningState({
 }: SalesAgentRequest): Promise<
   { quotaExceeded: true; language: CustomerLanguage } | { quotaExceeded: false; state: PlanningState }
 > {
-  const userQuery = shadowReplay ? redactPii(rawUserQuery || '') : (rawUserQuery || '')
+  const userQuery = shadowReplay ? redactPii(rawUserQuery || '', REPLAY_REDACTION) : (rawUserQuery || '')
   // A shadow replay is not a customer message: it must not spend quota.
   if (!shadowReplay && await isOverQuota(shop, isPlayground)) {
     // Language still matters on this path: the quota notice is the one
@@ -1264,7 +1267,7 @@ async function preparePlanningState({
   if (conversationHistory && conversationHistory.length > 0) {
     const recent = conversationHistory.slice(-10).map((m) => ({
       sender: m.sender,
-      text: shadowReplay ? redactPii(m.text) : m.text,
+      text: shadowReplay ? redactPii(m.text, REPLAY_REDACTION) : m.text,
     }))
     historyContext =
       `\n\n[ประวัติบทสนทนาล่าสุด]\n` +
@@ -1403,9 +1406,9 @@ async function preparePlanningState({
   }
 
   if (shadowReplay) {
-    bookingStateContext = redactPii(bookingStateContext)
-    orderStateContext = redactPii(orderStateContext)
-    documentStateContext = redactPii(documentStateContext)
+    bookingStateContext = redactPii(bookingStateContext, REPLAY_REDACTION)
+    orderStateContext = redactPii(orderStateContext, REPLAY_REDACTION)
+    documentStateContext = redactPii(documentStateContext, REPLAY_REDACTION)
   }
 
   // 5. System Instruction — split into a static block (stable per shop:
@@ -2228,7 +2231,7 @@ export function detectIntent(query: string, executedTools: string[]): string {
  */
 export async function processSalesAgentChat(rawRequest: SalesAgentRequest): Promise<AgentResult> {
   const request: SalesAgentRequest = rawRequest.shadowReplay
-    ? { ...rawRequest, isPlayground: true, userQuery: redactPii(rawRequest.userQuery || '') }
+    ? { ...rawRequest, isPlayground: true, userQuery: redactPii(rawRequest.userQuery || '', REPLAY_REDACTION) }
     : rawRequest
   // Response cache: shop-scoped, first-turn only, never price/stock/order answers.
   const shopId = request.shop?.id

@@ -25,7 +25,7 @@ export function shadowBlockedToolMessage(toolName: string): string {
 }
 
 export function redactShadowToolText(text: string): string {
-  return redactPii(text || '')
+  return redactPii(text || '', { keepDocumentNumbers: true })
     .replace(/ลูกค้า:\s*[^\n(]+/g, 'ลูกค้า: [ชื่อ] ')
 }
 
