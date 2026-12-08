@@ -438,6 +438,7 @@ function sentenceSupported(sentence: string, context: SentenceContext): boolean 
     }
   }
   const stated = OFFER_CUE.test(norm) ? '' : statedByCustomer(asked)
+  const budgets = customerBudgets(asked)
   // Opening hours come from the business hours or the shop's knowledge, not product text.
   const sourceFor = (claim: NumberClaim) =>
     hoursClaim && (claim.time || claim.unit === 'ชั่วโมง' || claim.unit === 'ชม') ? context.hoursEvidence : evidence
@@ -447,8 +448,25 @@ function sentenceSupported(sentence: string, context: SentenceContext): boolean 
       (stated !== '' && claimSupported(claim, stated)) ||
       (claim.time !== null && customerTime !== '' && claimSupported(claim, customerTime)) ||
       quantityAsked(claim, norm, asked) ||
-      totalSupported(claim, context.totals)
+      totalSupported(claim, context.totals) ||
+      (isBaht(claim) && budgets.has(Number(claim.digits)))
   })
+}
+
+/**
+ * The customer's own budget ("งบ 1,000 บาท", "ไม่เกิน 500"). Repeating it back is not a
+ * shop fact, even in a sentence that also says "แถม" in the sense of "what's more".
+ * 8 Dec 2026 benchmark: a gift recommendation "ในงบ 1,000 บาท ... แถมยังกันน้ำ" was
+ * handed off because the offer cue blocked the customer's stated amount.
+ */
+function customerBudgets(asked: string): Set<number> {
+  const budgets = new Set<number>()
+  for (const match of asked.matchAll(/(?:งบ(?:ประมาณ)?|ไม่เกิน|budget)\s*(\d+(?:\.\d+)?)/g)) budgets.add(Number(match[1]))
+  return budgets
+}
+
+function isBaht(claim: NumberClaim): boolean {
+  return claim.unit === 'บาท' || claim.unit === '฿' || claim.unit === 'baht'
 }
 
 /** "ถ้าสั่ง…", "หากโอน…", "สั่งตอน 13:00": the time is the customer's own plan, not a shop fact. */

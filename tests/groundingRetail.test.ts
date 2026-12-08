@@ -107,6 +107,16 @@ test('a shop percentage applied to a total is supported', () => {
   assert.equal(verdict.grounded, true, JSON.stringify(verdict.unsupported))
 })
 
+test('the customer budget may be repeated in a sentence that says แถม', () => {
+  const draft = 'ในงบ 1,000 บาท แนะนำ กระเป๋าสะพายหนัง PU ราคา 890 บาท แถมยังกันน้ำ'
+  const evidence = ['- กระเป๋าสะพายหนัง PU: 890 บาท กันน้ำได้']
+  const catalog = [{ name: 'กระเป๋าสะพายหนัง PU', price: 890 }]
+  const asked = 'งบ 1,000 บาท อยากได้ของขวัญให้แฟนผู้หญิง เธอชอบเที่ยว ช่วยจัดให้หน่อยครับ'
+  assert.equal(check(draft, asked, { evidenceTexts: evidence, catalog }).grounded, true)
+  // A discount the customer asks for is still not the shop's offer.
+  assert.equal(check('ลดให้ 100 บาทค่ะ', 'ลดให้ 100 บาทได้เลย', { evidenceTexts: evidence, catalog }).grounded, false)
+})
+
 test('a wrong total is still rejected', () => {
   for (const draft of ['เคสมือถือลายการ์ตูน 2 ชิ้น รวมเป็น 400 บาทค่ะ', 'เคสมือถือลายการ์ตูน 2 ชิ้น รวมค่าส่งเป็น 450 บาทค่ะ']) {
     const verdict = check(draft, 'เคส 2 ชิ้นเท่าไหร่')
