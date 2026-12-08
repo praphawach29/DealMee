@@ -8,6 +8,7 @@ import {
   formatChecklistPromptContext,
   parseChecklist,
   parseFinishCheck,
+  shouldSkipFinishCheck,
 } from '../src/lib/ai/finishCheck.ts'
 
 test('the check is off unless the shop turns it on', () => {
@@ -96,4 +97,30 @@ test('the continuation note says the draft was not sent and lists what is missin
   assert.ok(th.includes('ยังไม่ได้ส่งให้ลูกค้า'))
   assert.ok(th.includes('- ค้นด้วยคำว่า ยีนส์'))
   assert.ok(continuationNote(['search again'], 'en').includes('has NOT been sent'))
+})
+
+test('a greeting or a short question answered from the prompt is not checked', () => {
+  const base = { toolCalls: 0, hasChecklist: false, isFirstCustomerTurn: true, stage: 'greeting' }
+  assert.equal(shouldSkipFinishCheck(base), true)
+  assert.equal(shouldSkipFinishCheck({ ...base, isFirstCustomerTurn: false }), true, 'still at the greeting stage')
+  assert.equal(shouldSkipFinishCheck({ ...base, stage: 'discovery' }), true, 'first message, whatever the stage')
+})
+
+test('a lookup, a running checklist, or a later message in the chat is checked', () => {
+  const base = { toolCalls: 0, hasChecklist: false, isFirstCustomerTurn: false, stage: 'discovery' }
+  assert.equal(shouldSkipFinishCheck(base), false)
+  assert.equal(shouldSkipFinishCheck({ ...base, isFirstCustomerTurn: true, toolCalls: 1 }), false)
+  assert.equal(shouldSkipFinishCheck({ ...base, stage: 'greeting', hasChecklist: true }), false)
+  assert.equal(shouldSkipFinishCheck({ ...base, stage: 'closing' }), false)
+})
+
+test('the judge prompt shows what each search was asked and forbids asking for the same words again', () => {
+  const prompt = finishCheckPrompt({
+    language: 'th', customerMessage: 'มียีนส์ไหม', history: '', draft: 'ไม่มีค่ะ',
+    toolSteps: [{ name: 'search_products', args: { keyword: 'ยีนส์ขาม้า' }, result: 'ไม่พบ' }],
+    previous: null,
+  })
+  assert.ok(prompt.includes('ยีนส์ขาม้า'))
+  assert.ok(prompt.includes('ห้ามเสนอคำที่ซ้ำ'))
+  assert.ok(prompt.includes('เสนอสินค้าที่มีอยู่จริงให้ลูกค้าเลือกต่อแล้ว'))
 })

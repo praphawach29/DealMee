@@ -53,6 +53,7 @@ import {
   formatChecklistPromptContext,
   parseChecklist,
   parseFinishCheck,
+  shouldSkipFinishCheck,
   type SalesChecklist,
 } from '@/lib/ai/finishCheck'
 import { chooseReplyModel } from '@/lib/ai/modelRouter'
@@ -2502,8 +2503,24 @@ async function checkFinishedReply(state: PlanningState, draftText: string): Prom
   // The chat went to the admin this turn: there is nothing left for the bot to finish
   if (state.toolCallsExecuted.some(({ name }) => name === 'request_human_agent' || name === 'transfer_to_agent')) return draftText
 
+  // Nothing was looked up and no checklist is running: a greeting or a short question
+  if (shouldSkipFinishCheck({
+    toolCalls: state.toolCallsExecuted.length,
+    hasChecklist: Boolean(state.salesChecklist),
+    isFirstCustomerTurn: state.isFirstCustomerTurn,
+    stage: state.salesStage,
+  })) return draftText
+
+  // Each result with what was asked, so the judge can tell a search that used the
+  // customer's own words from one that has not tried other words yet
+  const askedWith = new Map<string, Record<string, unknown>>()
+  for (const turn of state.turns) {
+    if (turn.role === 'assistant' && turn.toolCall?.id) askedWith.set(turn.toolCall.id, turn.toolCall.args)
+  }
   const toolSteps = state.turns.flatMap((turn) =>
-    turn.role === 'tool_result' ? [{ name: turn.toolName, result: String(turn.result || '') }] : [])
+    turn.role === 'tool_result'
+      ? [{ name: turn.toolName, args: turn.toolCallId ? askedWith.get(turn.toolCallId) : undefined, result: String(turn.result || '') }]
+      : [])
   const prompt = finishCheckPrompt({
     language: state.language === 'en' ? 'en' : 'th',
     customerMessage: customerQuestion(state),

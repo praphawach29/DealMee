@@ -102,7 +102,38 @@ test('after an order was taken, continue does not start another pass', async () 
 })
 
 test('an unreadable judge answer leaves the draft alone', async () => {
-  const { caller } = scripted({ reply: [{ text: NOT_FOUND }], judge: ['ไม่แน่ใจ'] })
+  const { caller, log } = scripted({ reply: [searchFor('ยีนส์ขาม้า', 's1'), { text: NOT_FOUND }], judge: ['ไม่แน่ใจ'] })
   const turn = await runEvalTurn({ shop, evalCase: ask('มีกางเกงยีนส์ขาม้าไหม'), modelCaller: caller, finishCheck: true })
+  assert.equal(log.judgeCalls, 1)
   assert.equal(turn.text, NOT_FOUND)
+})
+
+test('a greeting on the first message is not checked at all', async () => {
+  const { caller, log } = scripted({ reply: [{ text: 'สวัสดีค่ะ ยินดีต้อนรับค่ะ' }], judge: [CONTINUE] })
+  const turn = await runEvalTurn({ shop, evalCase: ask('สวัสดีค่ะ'), modelCaller: caller, finishCheck: true })
+  assert.equal(log.judgeCalls, 0)
+  assert.equal(turn.text, 'สวัสดีค่ะ ยินดีต้อนรับค่ะ')
+})
+
+test('a later message answered without any lookup is still checked, so the checklist starts', async () => {
+  const askAgain: EvalCase = {
+    id: 'finish-later', category: 'ordering', shopId: 'fashion', expectHandoff: false,
+    turns: [
+      { role: 'user', text: 'สนใจเสื้อยืดโอเวอร์ไซส์สีดำค่ะ' },
+      { role: 'assistant', text: 'มีสีดำพร้อมส่งค่ะ' },
+      { role: 'user', text: 'เอา 2 ตัวค่ะ' },
+    ],
+  }
+  const ASK = JSON.stringify({ verdict: 'ask_customer', missing: [], checklist: { goal: 'สั่งเสื้อ', done: ['เลือกสินค้าแล้ว'], todo: ['ยังไม่ได้ที่อยู่'] } })
+  const { caller, log } = scripted({ reply: [{ text: 'รบกวนแจ้งชื่อ เบอร์ และที่อยู่ค่ะ' }], judge: [ASK] })
+  const turn = await runEvalTurn({ shop, evalCase: askAgain, modelCaller: caller, finishCheck: true })
+  assert.equal(log.judgeCalls, 1)
+  assert.equal(turn.text, 'รบกวนแจ้งชื่อ เบอร์ และที่อยู่ค่ะ')
+})
+
+test('the judge is told what each search was asked, so it cannot ask for the same words again', async () => {
+  const { caller, log } = scripted({ reply: [searchFor('ยีนส์ขาม้า', 's1'), { text: NOT_FOUND }], judge: [DONE] })
+  await runEvalTurn({ shop, evalCase: ask('มีกางเกงยีนส์ขาม้าไหม'), modelCaller: caller, finishCheck: true })
+  assert.ok(log.judgePrompts[0].includes('ยีนส์ขาม้า'), 'the search words reach the judge')
+  assert.ok(log.judgePrompts[0].includes('args'))
 })
