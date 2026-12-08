@@ -46,6 +46,16 @@ import { codCloseExample, codObjectionLine, codPaymentInfoLine, codPaymentRule, 
 import { shopSkillsRetrievalEnabled } from '@/lib/ai/shopSkillsRollout'
 import { greetingOnlyReply, promisesHumanFollowUp, shouldBlockGreetingHandoff } from '@/lib/ai/handoffGuard'
 import { replyIgnoresQuestion, stripEchoedQuestion } from '@/lib/ai/ignoredQuestion'
+import {
+  continuationNote,
+  finishCheckEnabled,
+  finishCheckPrompt,
+  formatChecklistPromptContext,
+  parseChecklist,
+  parseFinishCheck,
+  shouldSkipFinishCheck,
+  type SalesChecklist,
+} from '@/lib/ai/finishCheck'
 import { chooseReplyModel } from '@/lib/ai/modelRouter'
 import { upsetForRouting } from '@/lib/ai/upsetAlert'
 import { orderPaymentLabel } from '@/lib/orders/paymentState'
@@ -334,6 +344,17 @@ export interface PlanningState {
   maxSteps?: number
   /** Shared across provider fallbacks during the optional text-only correction. */
   replyCorrectionDeadline?: AbortSignal
+  /** The shop turned on the finish check (finishCheck.ts): judge the draft, maybe do one more read-only pass */
+  finishCheck?: boolean
+  /** The customer's checklist from earlier messages, as stored on the conversation */
+  salesChecklist?: SalesChecklist | null
+  /** The recent chat as the reply prompt shows it, for the finish check */
+  historyText?: string
+  /**
+   * Set during the finish check's extra pass, when a usable draft already exists: a failed
+   * or cut-off step returns no text (the draft is sent) instead of handing the chat to the admin.
+   */
+  softFail?: boolean
 }
 
 export type PlanningStart =
@@ -1117,6 +1138,14 @@ async function preparePlanningState({
     const { data } = await db.from('conversations').select('sales_stage, last_message_at').eq('id', conversationId).single()
     return data
   })
+  // Its own query: until the sales_checklist column exists, the error only drops the checklist
+  const useFinishCheck = finishCheckEnabled(shop.features) && !shadowReplay
+  const checklistLater = startEarly(async (): Promise<SalesChecklist | null> => {
+    if (!useFinishCheck || !conversationId) return null
+    const { data, error } = await db.from('conversations').select('sales_checklist').eq('id', conversationId).maybeSingle()
+    if (error) return null
+    return parseChecklist((data as { sales_checklist?: unknown } | null)?.sales_checklist)
+  })
   const goldenLater = startEarly(() => retrieveWinningTrajectories({ shopId: shop.id, userQuery, limit: 2 }))
   const skillsLater = startEarly(() => shopSkillsRetrievalEnabled(shop.features)
     ? retrieveActiveShopSkills(shop.id, userQuery, 3)
@@ -1541,11 +1570,22 @@ ${paymentInfo}`
     // Memory is extra context. A lookup failure still lets the turn answer from the catalog and knowledge.
   }
 
+  let salesChecklist: SalesChecklist | null = null
+  try {
+    salesChecklist = await checklistLater()
+  } catch {
+    // The checklist is a hint; a failed read answers without it
+  }
+  const checklistContext = formatChecklistPromptContext(
+    salesChecklist,
+    detectCustomerLanguage(userQuery, recentCustomerMessages) === 'en' ? 'en' : 'th',
+  )
+
   const dynamicSystemPrompt = qaOnly
     ? `${shopSkillsContext}
 ${knowledgeContext}${hoursContext}
 ${historyContext}`
-    : `${salesStageContext}${goldenClosersContext ? `\n\n${goldenClosersContext}` : ''}
+    : `${salesStageContext}${checklistContext}${goldenClosersContext ? `\n\n${goldenClosersContext}` : ''}
 ${shopSkillsContext ? `\n\n${shopSkillsContext}` : ''}${agentMemoryContext ? `\n\n${agentMemoryContext}` : ''}${knowledgeContext}${customerProfileContext}${bookingStateContext}${orderStateContext}${documentStateContext}${hoursContext}
 ${historyContext}`
 
@@ -1646,6 +1686,9 @@ ${historyContext}`
       modelCaller,
       shadowReplay: Boolean(shadowReplay),
       maxSteps: shadowReplay ? (shadowReplay.maxSteps ?? 3) : undefined,
+      finishCheck: useFinishCheck,
+      salesChecklist,
+      historyText: historyContext,
       groundingChunks: loadedKnowledge.chunks.map((chunk) => ({ id: chunk.id, content: chunk.content })),
       cardCatalog: catalogProducts,
       groundingCatalog: catalogProducts
@@ -1816,6 +1859,11 @@ async function callCurrentStep(state: PlanningState): Promise<ProviderStepResult
 async function runPlanningStep(state: PlanningState): Promise<{ done: true; finalText: string } | { done: false }> {
   const response = await callCurrentStep(state)
 
+  if (state.softFail && (!response || response.truncated)) {
+    if (response?.usage) state.allUsage.push(response.usage)
+    return { done: true, finalText: '' }
+  }
+
   if (!response) {
     // All configured providers failed this step
     const hasAnyKey = !!(state.geminiKey || state.claudeKey || state.openAiKey || state.byokKey)
@@ -1940,6 +1988,7 @@ async function runPlanningStep(state: PlanningState): Promise<{ done: true; fina
   })
 
   if (state.step === planningStepLimit(state) - 1) {
+    if (state.softFail) return { done: true, finalText: '' }
     // Reached maximum allowed planning steps without generating final text.
     // Transfer conversation to human handoff rather than leaking internal raw tool results to the customer.
     // Through request_human_agent, so the pause carries its one-hour timer and the shop's
@@ -2429,7 +2478,116 @@ export async function finishPlanning(state: PlanningState, draftText: string): P
     state.productsData = undefined
     finalText = await runPlanningLoop(state)
   }
+  finalText = await checkFinishedReply(state, finalText)
   return finalizeAgentResult(state, stripEchoedQuestion(finalText, customerQuestion(state)))
+}
+
+const FINISH_CHECK_TIMEOUT_MS = 6_000
+
+/** Tools the finish check's extra pass may use: they look things up and change nothing. */
+function finishPassToolAllowed(name: string): boolean {
+  return SHADOW_READ_TOOLS.has(name as AgentToolName) || name === 'search_knowledge_base'
+}
+
+/**
+ * The finish check (finishCheck.ts), for shops that turned it on. One model call judges
+ * the draft and updates the customer's checklist. When the bot can still do more itself
+ * and nothing it did this turn changed anything, it gets one more pass with read-only
+ * tools and rewrites the reply; if that pass fails, the draft is sent as it was.
+ * The checklist is saved either way, so the next message starts from it.
+ */
+async function checkFinishedReply(state: PlanningState, draftText: string): Promise<string> {
+  if (!state.finishCheck) return draftText
+  const draft = extractStageTag(draftText).text.trim()
+  if (!draft) return draftText
+  // The chat went to the admin this turn: there is nothing left for the bot to finish
+  if (state.toolCallsExecuted.some(({ name }) => name === 'request_human_agent' || name === 'transfer_to_agent')) return draftText
+
+  // Nothing was looked up and no checklist is running: a greeting or a short question
+  if (shouldSkipFinishCheck({
+    toolCalls: state.toolCallsExecuted.length,
+    hasChecklist: Boolean(state.salesChecklist),
+    isFirstCustomerTurn: state.isFirstCustomerTurn,
+    stage: state.salesStage,
+  })) return draftText
+
+  // Each result with what was asked, so the judge can tell a search that used the
+  // customer's own words from one that has not tried other words yet
+  const askedWith = new Map<string, Record<string, unknown>>()
+  for (const turn of state.turns) {
+    if (turn.role === 'assistant' && turn.toolCall?.id) askedWith.set(turn.toolCall.id, turn.toolCall.args)
+  }
+  const toolSteps = state.turns.flatMap((turn) =>
+    turn.role === 'tool_result'
+      ? [{ name: turn.toolName, args: turn.toolCallId ? askedWith.get(turn.toolCallId) : undefined, result: String(turn.result || '') }]
+      : [])
+  const prompt = finishCheckPrompt({
+    language: state.language === 'en' ? 'en' : 'th',
+    customerMessage: customerQuestion(state),
+    history: state.historyText || '',
+    draft,
+    toolSteps,
+    previous: state.salesChecklist || null,
+  })
+  const response = await callCurrentStep({
+    ...state,
+    step: planningStepLimit(state) - 1, // no tools: the judge only answers
+    systemInstruction: prompt,
+    staticSystemPrompt: prompt,
+    dynamicSystemPrompt: '',
+    turns: [{ role: 'user', text: state.language === 'en' ? 'Check the draft.' : 'ตรวจร่างนี้' }],
+    replyCorrectionDeadline: AbortSignal.timeout(FINISH_CHECK_TIMEOUT_MS),
+  }).catch(() => null)
+  if (response?.usage) state.allUsage.push(response.usage)
+  const result = response && !response.toolCall ? parseFinishCheck(response.text) : null
+  if (!result) return draftText
+
+  if (result.checklist) saveSalesChecklist(state, result.checklist)
+  console.log(`[FinishCheck] ${state.conversationId}: ${result.verdict}${result.missing.length ? ` — ${result.missing.join('; ')}` : ''}`)
+
+  if (result.verdict !== 'continue') return draftText
+  // An order, booking, payment or note was written this turn: a second pass could repeat it
+  if (!state.toolCallsExecuted.every(({ name }) => finishPassToolAllowed(name))) return draftText
+
+  const routing = state.routing
+  const turns = state.turns
+  state.routing = { ...routing, toolSet: routing.toolSet.filter((tool) => finishPassToolAllowed(tool.name)) }
+  state.turns = [
+    ...turns,
+    { role: 'assistant', text: draftText },
+    { role: 'user', text: continuationNote(result.missing, state.language === 'en' ? 'en' : 'th') },
+  ]
+  state.step = Math.min(state.step + 1, planningStepLimit(state) - 1)
+  state.softFail = true
+  let revised = ''
+  try {
+    revised = await runPlanningLoop(state)
+  } catch (err) {
+    console.error('[FinishCheck] extra pass failed; sending the draft:', err)
+  } finally {
+    state.routing = routing
+    state.softFail = false
+  }
+  if (!extractStageTag(revised).text.trim()) {
+    state.turns = turns
+    return draftText
+  }
+  return revised
+}
+
+/** Stores the checklist on the conversation. Live chats only; a failure costs only the hint. */
+function saveSalesChecklist(state: PlanningState, checklist: SalesChecklist): void {
+  state.salesChecklist = checklist
+  if (state.modelCaller || state.isPlayground || state.shadowReplay || !state.conversationId) return
+  Promise.resolve(
+    state.toolCtx.supabase
+      .from('conversations')
+      .update({ sales_checklist: checklist })
+      .eq('id', state.conversationId)
+      .eq('shop_id', state.toolCtx.shopId)
+  ).then(({ error }) => {
+    if (error) console.warn('[FinishCheck] checklist not saved:', error.message)
+  }).catch((err: unknown) => console.warn('[FinishCheck] checklist not saved:', err))
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
