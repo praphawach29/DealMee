@@ -117,6 +117,22 @@ test('the customer budget may be repeated in a sentence that says แถม', ()
   assert.equal(check('ลดให้ 100 บาทค่ะ', 'ลดให้ 100 บาทได้เลย', { evidenceTexts: evidence, catalog }).grounded, false)
 })
 
+test('a reply may count the items it recommends', () => {
+  const evidence = ['- กระเป๋าสะพายหนัง PU: 890 บาท']
+  const catalog = [{ name: 'กระเป๋าสะพายหนัง PU', price: 890 }]
+  const asked = 'งบ 1,000 บาท อยากได้ของขวัญให้แฟนผู้หญิง เธอชอบเที่ยว'
+  assert.equal(check('ในงบ 1,000 บาท แนะนำ 2 ชิ้นนี้เลยค่า', asked, { evidenceTexts: evidence, catalog }).grounded, true)
+  // Stock counts still need the shop's data.
+  assert.equal(check('กระเป๋าสะพายหนัง PU 890 บาท เหลือ 2 ชิ้นค่ะ', asked, { evidenceTexts: evidence, catalog }).grounded, false)
+})
+
+test('an abbreviated unit matches the shop text', () => {
+  const evidence = ['- กระบอกน้ำสแตนเลส: 320 บาท เก็บความเย็นได้ 24 ชั่วโมง']
+  const catalog = [{ name: 'กระบอกน้ำสแตนเลส', price: 320 }]
+  assert.equal(check('กระบอกน้ำสแตนเลส (320 บาท) เก็บความเย็นได้ 24 ชม.', 'แนะนำของขวัญ', { evidenceTexts: evidence, catalog }).grounded, true)
+  assert.equal(check('กระบอกน้ำสแตนเลส (320 บาท) เก็บความเย็นได้ 48 ชม.', 'แนะนำของขวัญ', { evidenceTexts: evidence, catalog }).grounded, false)
+})
+
 test('a wrong total is still rejected', () => {
   for (const draft of ['เคสมือถือลายการ์ตูน 2 ชิ้น รวมเป็น 400 บาทค่ะ', 'เคสมือถือลายการ์ตูน 2 ชิ้น รวมค่าส่งเป็น 450 บาทค่ะ']) {
     const verdict = check(draft, 'เคส 2 ชิ้นเท่าไหร่')

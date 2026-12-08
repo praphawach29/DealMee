@@ -5,6 +5,7 @@ import { CONSULTANT_THINKING } from '../src/lib/ai/consultantMode.ts'
 import { GROUNDING_RULES } from '../src/lib/ai/grounding.ts'
 import { looksLikeReasoningLeak } from '../src/lib/ai/reasoningLeak.ts'
 import { formatSalesStagePromptContext } from '../src/lib/ai/salesWorkflow.ts'
+import { salesRules } from '../src/lib/ai/salesPrompt.ts'
 
 const engine = readFileSync(new URL('../src/lib/ai/salesAgentEngine.ts', import.meta.url), 'utf8')
 
@@ -27,7 +28,8 @@ test('the thinking stays private, so the leak guard is not needed to hide it', (
 test('a customer who is setting up gets a setup guide, not a sales close', () => {
   assert.match(CONSULTANT_THINKING, /\[โหมดช่วยใช้งาน\]/)
   assert.match(CONSULTANT_THINKING, /ไม่ต้องใช้กฎปิดการขาย/)
-  assert.match(engine, /กฎข้อ 1, 4, 7 และ 8 ด้านล่างใช้กับลูกค้าที่กำลังตัดสินใจซื้อ/)
+  assert.match(salesRules(true), /ลูกค้าลังเลหรือบอกว่าแพง/)
+  assert.match(engine, /\$\{salesRules\(codOn\)\}/)
   assert.match(formatSalesStagePromptContext('showcase'), /\[โหมดช่วยใช้งาน\]/)
   assert.match(formatSalesStagePromptContext('post_sale'), /พาทำจนเสร็จก่อน/)
 })

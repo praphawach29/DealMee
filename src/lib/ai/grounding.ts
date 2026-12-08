@@ -496,7 +496,14 @@ function customerTimeAllowed(
 /** "2 ชิ้น" repeats the quantity the customer asked about, unless it states stock. */
 function quantityAsked(claim: NumberClaim, sentence: string, asked: string): boolean {
   if (claim.unit !== 'ชิ้น' || STOCK_CUE.test(sentence)) return false
-  return new RegExp(`(?<![\\d.])${escapeRegExp(claim.digits)}\\s*${QUANTITY_UNITS}`).test(asked)
+  const digits = escapeRegExp(claim.digits)
+  // "แนะนำ 2 ชิ้นนี้" counts the items the reply goes on to list, not the shop's stock.
+  // 8 Dec 2026 benchmark: a correct gift recommendation was handed off for this phrase.
+  if (Number(claim.digits) <= 5 && (
+    new RegExp(`(?<![\\d.])${digits}\\s*${QUANTITY_UNITS}\\s*(?:นี้|ต่อไปนี้|ด้านล่าง)`).test(sentence) ||
+    new RegExp(`(?:แนะนำ|เลือก(?:มา)?|จัดให้)\\s*${digits}\\s*${QUANTITY_UNITS}`).test(sentence)
+  )) return true
+  return new RegExp(`(?<![\\d.])${digits}\\s*${QUANTITY_UNITS}`).test(asked)
 }
 
 function totalSupported(claim: NumberClaim, totals: Set<number>): boolean {
@@ -861,6 +868,8 @@ function normalize(text: string): string {
     .toLowerCase()
     .replace(/[๐-๙]/g, (digit) => String('๐๑๒๓๔๕๖๗๘๙'.indexOf(digit)))
     .replace(/,/g, '')
+    // "24 ชม." and "24 ชั่วโมง" are the same fact (8 Dec 2026: a correct bottle spec was handed off)
+    .replace(/(\d)\s*ชม\.?(?![ก-๙])/g, '$1 ชั่วโมง')
     .replace(/\s+/g, ' ')
     .trim()
 }
