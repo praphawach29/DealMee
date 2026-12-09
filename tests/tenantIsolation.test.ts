@@ -142,10 +142,17 @@ test('evaluation metrics check the super-admin allowlist before the service role
 })
 
 test('the OBS overlay key opens only the shop it was signed for', () => {
-  const old = { overlay: process.env.LIVE_OVERLAY_SECRET, doc: process.env.DOC_ACCEPT_SECRET }
+  const old = {
+    overlay: process.env.LIVE_OVERLAY_SECRET,
+    doc: process.env.DOC_ACCEPT_SECRET,
+    enc: process.env.SETTINGS_ENCRYPTION_KEY,
+    srv: process.env.SUPABASE_SERVICE_ROLE_KEY,
+  }
   try {
     delete process.env.LIVE_OVERLAY_SECRET
     delete process.env.DOC_ACCEPT_SECRET
+    delete process.env.SETTINGS_ENCRYPTION_KEY
+    delete process.env.SUPABASE_SERVICE_ROLE_KEY
     // No secret: no key is issued and none verifies, so there is never a public unkeyed URL.
     assert.equal(signOverlayKey(SHOP_A), null)
     assert.equal(overlayPath(SHOP_A), null)
@@ -176,6 +183,10 @@ test('the OBS overlay key opens only the shop it was signed for', () => {
     else process.env.LIVE_OVERLAY_SECRET = old.overlay
     if (old.doc === undefined) delete process.env.DOC_ACCEPT_SECRET
     else process.env.DOC_ACCEPT_SECRET = old.doc
+    if (old.enc === undefined) delete process.env.SETTINGS_ENCRYPTION_KEY
+    else process.env.SETTINGS_ENCRYPTION_KEY = old.enc
+    if (old.srv === undefined) delete process.env.SUPABASE_SERVICE_ROLE_KEY
+    else process.env.SUPABASE_SERVICE_ROLE_KEY = old.srv
   }
 })
 

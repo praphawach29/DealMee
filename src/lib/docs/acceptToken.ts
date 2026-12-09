@@ -4,7 +4,10 @@ import { createHmac, timingSafeEqual } from 'crypto'
 export const DOC_ACCEPT_TTL_SECONDS = 30 * 24 * 60 * 60
 
 function secret(): string | null {
-  const value = process.env.DOC_ACCEPT_SECRET?.trim()
+  const value =
+    process.env.DOC_ACCEPT_SECRET?.trim() ||
+    process.env.SETTINGS_ENCRYPTION_KEY?.trim() ||
+    process.env.SUPABASE_SERVICE_ROLE_KEY?.trim()
   return value || null
 }
 
