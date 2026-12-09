@@ -5,7 +5,8 @@ import { cancelFollowUpTasks, scheduleRepurchaseFollowUp } from '@/lib/ai/proact
 import { extractGoldenTrajectoryFromOrder } from '@/lib/ai/salesTrajectory'
 import { shopSkillsTelemetryEnabled } from '@/lib/ai/shopSkillsRollout'
 import { claimSlipCheck } from '@/lib/billing/planLimits'
-import { verifySlip, checkSlipReceiver, resolveSlipProviderAndKey } from './verifySlip'
+import { verifySlip, checkSlipReceiver, resolveSlipProviderAndKey, type SlipVerifyResult } from './verifySlip'
+import { parseSlipWithGeminiVision } from './visionSlip'
 import { readSlipQr, type SlipQr } from './readSlipQr'
 import { AI_IMAGE_METADATA } from '@/lib/line/messageBatch'
 
@@ -150,13 +151,42 @@ export async function settleSlipImage(input: SettleSlipInput): Promise<void> {
   }
 
   const expectedAmount = pendingOrder ? Number(pendingOrder.total_amount) : undefined
-  const verifyResult = await verifySlip({
+  let verifyResult = await verifySlip({
     imageBase64: image.base64,
     mimeType: image.mimeType,
     shopSettings: shopSlipSettings,
     expectedAmount,
   })
   console.log('[SlipVerify] Verification result:', JSON.stringify({ ...verifyResult, data: undefined }))
+
+  // Fallback to Gemini Vision if traditional QR verification failed (e.g. no QR code on web slip or cropped)
+  if (!verifyResult.success && pendingOrder) {
+    console.log('[SlipVerify] Primary provider failed, attempting Gemini Vision Fallback...')
+    const visionData = await parseSlipWithGeminiVision({
+      imageBase64: image.base64,
+      mimeType: image.mimeType,
+    })
+
+    if (visionData && visionData.isSlip && (visionData.amount || 0) > 0) {
+      console.log('[SlipVerify] Gemini Vision detected slip:', JSON.stringify(visionData))
+      const isMatched = expectedAmount ? Math.abs((visionData.amount || 0) - expectedAmount) <= 1.0 : true
+      verifyResult = {
+        success: true,
+        provider: 'gemini_vision',
+        amount: visionData.amount,
+        transRef: visionData.transRef || `VIS-${Date.now().toString().slice(-8)}`,
+        date: visionData.date,
+        time: visionData.time,
+        senderName: visionData.senderName,
+        receiverName: visionData.receiverName,
+        receiverAccount: visionData.receiverAccount,
+        isAmountMatched: isMatched,
+        rawMessage: 'ตรวจสอบสลิปผ่าน AI Vision สำเร็จ',
+        statusCode: 200,
+        data: visionData,
+      }
+    }
+  }
 
   // No order waiting for payment and the picture isn't a readable slip: most likely a
   // product photo or a question, so don't answer it as a failed payment
