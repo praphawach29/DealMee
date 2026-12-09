@@ -89,6 +89,8 @@ test('tool rows are not concatenated with the keyword catalog', () => {
 
 test('keyword fallback still matches a named product or a catalog-wide ask', () => {
   assert.equal(isKeywordProductQuery('มีเสื้อยืดไหม'), true)
+  assert.equal(isKeywordProductQuery('ขอดูรูปหน่อยค่ะ'), true)
+  assert.equal(isKeywordProductQuery('มีรูปสินค้าจริงไหม'), true)
   assert.equal(isKeywordProductQuery('สวัสดีครับ'), false)
 
   const named = selectKeywordCarouselProducts('มีเสื้อยืดไหมครับ', [shirt, pants, unspaced])
