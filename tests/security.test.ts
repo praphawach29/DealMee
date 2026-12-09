@@ -34,17 +34,20 @@ test('accept token is rejected when the signing secret is unset', () => {
     doc: process.env.DOC_ACCEPT_SECRET,
     enc: process.env.SETTINGS_ENCRYPTION_KEY,
     srv: process.env.SUPABASE_SERVICE_ROLE_KEY,
+    srvLegacy: process.env.SUPABASE_SERVICE_KEY,
   }
   try {
     delete process.env.DOC_ACCEPT_SECRET
     delete process.env.SETTINGS_ENCRYPTION_KEY
     delete process.env.SUPABASE_SERVICE_ROLE_KEY
+    delete process.env.SUPABASE_SERVICE_KEY
     assert.throws(() => signDocAcceptToken(DOC_ID), /DOC_ACCEPT_SECRET/)
     assert.deepEqual(verifyDocAcceptToken(DOC_ID, '1.abc'), { ok: false, reason: 'unconfigured' })
   } finally {
     if (old.doc !== undefined) process.env.DOC_ACCEPT_SECRET = old.doc
     if (old.enc !== undefined) process.env.SETTINGS_ENCRYPTION_KEY = old.enc
     if (old.srv !== undefined) process.env.SUPABASE_SERVICE_ROLE_KEY = old.srv
+    if (old.srvLegacy !== undefined) process.env.SUPABASE_SERVICE_KEY = old.srvLegacy
   }
 })
 
