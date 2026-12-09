@@ -336,8 +336,8 @@ function followUpTemplate(task: FollowUpTask, shopName: string): string {
     }
     case 'qr_recovery': {
       const orderNo = payload.orderNumber ? `#${payload.orderNumber}` : ''
-      const amount = payload.amount ? `${Number(payload.amount).toLocaleString('th-TH')} บาท` : ''
-      return `สวัสดีค่ะคุณลูกค้า ${shopName} มาแจ้งเตือนนะคะ ตอนนี้ออเดอร์ ${orderNo} ${amount ? `ยอด ${amount}` : ''} ยังรอชำระอยู่นะคะ 📦\n\nทางร้านกำลังเตรียมแพ็กสินค้าพร้อมจัดส่งรอบวันนี้แล้วค่ะ หากโอนแล้วสามารถส่งรูปสลิปเข้ามาในห้องแชทนี้ได้เลยนะคะ หรือหากติดปัญหาตรงไหนแจ้งแอดมินได้เลยค่ะ ขอบคุณมากนะคะ 🙏✨`
+      const amount = payload.amount ? `ยอด ${Number(payload.amount).toLocaleString('th-TH')} บาท` : ''
+      return `สวัสดีค่ะคุณลูกค้า ${shopName} มาแจ้งเตือนนะคะ ตอนนี้ออเดอร์ ${orderNo} ${amount} ยังรอชำระอยู่นะคะ 📦\n\nทางร้านกำลังเตรียมแพ็กสินค้าพร้อมจัดส่งรอบวันนี้แล้วค่ะ หากโอนแล้วสามารถส่งรูปสลิปเข้ามาในห้องแชทนี้ได้เลยนะคะ หรือหากติดปัญหาตรงไหนแจ้งแอดมินได้เลยค่ะ ขอบคุณมากนะคะ 🙏✨`
     }
 
     case 'booking_reminder': {
