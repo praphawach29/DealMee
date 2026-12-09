@@ -760,12 +760,21 @@ export async function executeTool(
 
     // Straight to the admin's LINE, so a hot lead isn't left waiting for someone to open the inbox
     const baseUrl = process.env.NEXT_PUBLIC_APP_URL || 'https://app.dealmee.app'
+    // Phase 1.3 (callCenterSupport.ts): the bot's 4-line case summary, so an admin reads
+    // the case instead of scrolling a long thread. An urgent turn says so in the header.
+    const caseSummary = String(args.case_summary || '').trim()
+    const isUrgent = String(args.urgency || '').toLowerCase() === 'urgent' || /โกรธจัด|ด่วน/.test(String(args.reason || ''))
     const notifyText = [
-      phone || interest ? '🔔 มีลูกค้าสนใจ รอแอดมินติดต่อกลับ' : '🔔 มีลูกค้าขอคุยกับแอดมินคนจริง',
+      phone || interest
+        ? '🔔 มีลูกค้าสนใจ รอแอดมินติดต่อกลับ'
+        : isUrgent
+          ? '🚨 ลูกค้าโกรธจัด ต้องการแอดมินด่วน'
+          : '🔔 มีลูกค้าขอคุยกับแอดมินคนจริง',
       customerName && `ชื่อ: ${customerName}`,
       phone && `ติดต่อ: ${phone}`,
       interest && `สนใจ: ${interest}`,
       `เหตุผล: ${args.reason || 'ต้องการคุยกับคน'}`,
+      caseSummary && `📋 สรุปเคส:\n${caseSummary}`,
       `ตอบลูกค้า: ${baseUrl}/dashboard/inbox`,
     ].filter(Boolean).join('\n')
     await notifyShopAdmin(shop, notifyText, { excludeLineUserId: userId })
