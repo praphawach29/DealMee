@@ -32,28 +32,15 @@ export function dashboardNavItems(opts: {
   isSuperAdmin?: boolean
 }): { main: DashboardNavItem[]; footer: DashboardNavItem[] } {
   const { bizType, features = {}, isSuperAdmin = false } = opts
-  const isBookingBiz = bizType === 'booking' || bizType === 'service'
-  const showBookingTools = isBookingBiz || features.booking_system === true
   const main: DashboardNavItem[] = [
     { href: '/dashboard', label: 'แดชบอร์ด', icon: LayoutDashboard, exact: true },
+    { href: '/dashboard/products', label: 'สินค้า', icon: Package },
+    { href: '/dashboard/orders', label: 'ออเดอร์', icon: Receipt },
+    { href: '/dashboard/competitors', label: 'ส่องร้านคู่แข่ง', icon: Radar },
   ]
 
-  if (bizType === 'retail' || bizType === 'restaurant') {
-    main.push(
-      { href: '/dashboard/products', label: 'สินค้า', icon: Package },
-      { href: '/dashboard/orders', label: 'ออเดอร์', icon: Receipt },
-      { href: '/dashboard/competitors', label: 'ส่องร้านคู่แข่ง', icon: Radar },
-    )
-    if (features.live_studio === true) {
-      main.push({ href: '/dashboard/live-studio', label: 'AI Live Studio', icon: Radio })
-    }
-  }
-
-  if (showBookingTools) {
-    main.push(
-      { href: '/dashboard/bookings', label: 'การจอง', icon: Calendar },
-      { href: '/dashboard/services', label: 'บริการ', icon: Sparkles },
-    )
+  if (features.live_studio === true) {
+    main.push({ href: '/dashboard/live-studio', label: 'AI Live Studio', icon: Radio })
   }
 
   if (bizType === 'restaurant') {

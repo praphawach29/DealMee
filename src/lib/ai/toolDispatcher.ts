@@ -1054,9 +1054,10 @@ export async function executeTool(
     const bookingNo = `BK-${Date.now().toString().slice(-6)}`
     const customerName = args.customer_name || args.name || `LINE-${userId.substring(0, 6)}`
     const customerPhone = args.phone || '-'
-    await supabase.from('bookings').insert({
+    const insertRes = await supabase.from('bookings').insert({
       shop_id: shopId,
       booking_no: bookingNo,
+      booking_code: bookingNo,
       customer_name: customerName,
       phone: args.phone,
       service_name: serviceRecord?.name || serviceName,
@@ -1071,6 +1072,14 @@ export async function executeTool(
       note: args.note,
       metadata: { raw_args: args, line_user_id: userId, conversation_id: conversationId },
     })
+
+    if (insertRes.error) {
+      console.error('[book_appointment Error]:', insertRes.error)
+      return {
+        resultForAi: `บันทึกการจองไม่สำเร็จ (${insertRes.error.message}) ให้ขอโทษลูกค้าและแนะนำให้ติดต่อแอดมินโดยตรง`,
+        immediateMessages: [],
+      }
+    }
 
     // Schedule proactive booking reminders (24h and 3h before)
     scheduleBookingReminder({
