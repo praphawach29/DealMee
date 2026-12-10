@@ -162,7 +162,7 @@ export default function InboxView({ conversations, messagesMap, botMuted = null,
     const res = await sendMessage(selectedConvId, textToSend)
     setLoading(false)
 
-    if (res?.error) {
+    if (res && 'error' in res && res.error) {
       alert(res.error)
       setInputText(textToSend)
     } else {
