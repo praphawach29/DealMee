@@ -46,6 +46,23 @@
 
 **การตรวจสอบ:** เทสใหม่ 12 unit tests (`helpdeskHandoff.test.ts`, `helpdeskSlaCron.test.ts`, `inboxTakeover.test.ts`) + 7 PostgreSQL integration tests จริงบน PGlite (`tests/sql/helpdesk.mjs`) — ชุดทดสอบทั้งโปรเจค 450/450 pass, `tsc --noEmit` ผ่าน, `next build` compile + TypeScript ผ่าน
 
+### ผลทดสอบจริงบน Production (Bliss Aurae, 10 Dec 2026)
+
+ทดสอบด้วยลูกค้าและแอดมินร้านจริง ไม่แค่ unit test:
+
+| ขั้น | เวลา (UTC) | สถานะในระบบ |
+|---|---|---|
+| ลูกค้าทัก “ของพัง ขอคืนเงิน” | 14:42:44 | เคส `open` `urgent` + แท็ก `#ตามพัสดุ #สินค้ามีปัญหา #ขอคืนเงิน` + สรุป 4 บรรทัด |
+| SLA แจ้งเตือน LINE แอดมิน | 14:58:01 | cron `dealmee-helpdesk-sla` จับ `claimed:1, sent:1` ตัด `sla_alerted_at` ครบ 15 นาที ไม่แจ้งซ้ำ |
+| แอดมินกด “รับเรื่อง” | — | เคส `in_progress`, แชท `human`, บอทไม่ตอบแทรก |
+| ลูกค้าทัก “ขอโทษนะ…” | 15:06:29 | ไม่มีข้อความตอบกลับ — พักบอทถูกต้อง |
+| แอดมินกด “ปิดเคสและคืนให้ AI” | 15:08:17 | เคส `closed`, แชท `ai`/`auto` อัตโนมัติ |
+| ลูกค้าทัก “ขอต่อได้ไหม” | 15:08:26 | บอทตอบกลับจริง 15:08:35 |
+
+สรุป: 2.1–2.3 ผ่านทั้ง UI, ฐานข้อมูล, cron และการส่ง LINE จริง
+
+> **สถานะการใช้งานต่อร้าน:** Bliss Aurae เปิดใช้งานแล้วและผ่านทดสอบเต็มลำดับ JackShop เปิดสวิตช์ไว้แต่ยังไม่ผูกบัญชีแอดมินรับแจ้งเตือน (จึงไม่ได้รับแจ้งเตือน SLA) — แนะนำปิดสวิตช์ชั่วคราวหรือผูกแอดมินด้วย QR ในหน้า JackShop
+
 ---
 
 ## ⏳ เฟสที่ 3: Gemini Live Audio Integration (ระบบเสียง Voice Call Center)
@@ -63,5 +80,5 @@
 | เฟส | ชื่อ | สถานะ | Commit |
 |---|---|---|---|
 | 1 | AI Support & Complaint Intelligence | ✅ เสร็จ | `4281ef3` |
-| 2 | Helpdesk & Ticket Management | ✅ เสร็จ | `feat/helpdesk-phase-2` → `main` |
+| 2 | Helpdesk & Ticket Management | ✅ เสร็จและผ่านทดสอบจริง | `052fe7a` |
 | 3 | Gemini Live Audio | ⏳ ยังไม่เริ่ม | — |
