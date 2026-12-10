@@ -13,6 +13,8 @@ export const SHADOW_READ_TOOLS = new Set<AgentToolName>([
   'check_order_status',
   'check_available_slots',
   'check_kiwmee_slots',
+  'check_hr_attendance',
+  'check_hr_leave_quota',
   'check_booking',
   'calculate_shipping',
   'get_customer_history',

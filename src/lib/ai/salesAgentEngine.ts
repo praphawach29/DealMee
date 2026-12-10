@@ -47,6 +47,12 @@ import {
   getKiwmeeConfig,
   isKiwmeeBridgeActive,
 } from '@/lib/kiwmee/client'
+import {
+  fetchHrBridgeContext,
+  formatHrBridgeContextForPrompt,
+  getHrBridgeConfig,
+  isHrBridgeActive,
+} from '@/lib/hrBridge/client'
 import { buildKnowledgeQuery } from '@/lib/ai/knowledgeQuery'
 import { codPaymentInfoLine, shopCodEnabled } from '@/lib/ai/codPolicy'
 import { salesRules } from '@/lib/ai/salesPrompt'
@@ -174,6 +180,9 @@ export type AgentToolName =
   | 'cancel_booking'
   | 'check_kiwmee_slots'
   | 'send_kiwmee_booking_link'
+  | 'check_hr_attendance'
+  | 'check_hr_leave_quota'
+  | 'send_hr_checkin_link'
   | 'calculate_shipping'
   | 'save_lead'
   | 'update_customer_note'
@@ -668,6 +677,37 @@ const MASTER_TOOLS = [
       required: [],
     },
   },
+  {
+    name: 'check_hr_attendance',
+    description: 'เช็กประวัติเวลาเข้า-ออกงานของพนักงานที่กำลังทักแชทอยู่จากระบบลงเวลา HR ภายนอก',
+    parameters: {
+      type: 'object',
+      properties: {
+        date: { type: 'string', description: 'วันที่ต้องการเช็ก รูปแบบ YYYY-MM-DD (ไม่ระบุ = วันนี้)' },
+      },
+      required: [],
+    },
+  },
+  {
+    name: 'check_hr_leave_quota',
+    description: 'เช็กวันลาคงเหลือ (ลาป่วย ลากิจ ลาพักร้อน) ของพนักงานที่กำลังทักแชทอยู่จากระบบ HR ภายนอก',
+    parameters: {
+      type: 'object',
+      properties: {},
+      required: [],
+    },
+  },
+  {
+    name: 'send_hr_checkin_link',
+    description: 'ส่งการ์ดปุ่มกดเปิดหน้าลงเวลาเข้า-ออกงาน LIFF ให้พนักงาน',
+    parameters: {
+      type: 'object',
+      properties: {
+        note: { type: 'string', description: 'ข้อความสั้น ๆ บนการ์ด (ไม่บังคับ)' },
+      },
+      required: [],
+    },
+  },
 
   // ── 👤 Customer ───────────────────────────────────────────────────────────────
   {
@@ -862,7 +902,17 @@ const GENERAL_TOOL_NAMES: AgentToolName[] = [
 ]
 
 const ROUTED_TOOL_NAMES: AgentToolName[] = [
-  ...new Set<AgentToolName>([...SALES_TOOL_NAMES, ...BOOKING_TOOL_NAMES, ...SUPPORT_TOOL_NAMES, ...GENERAL_TOOL_NAMES, 'check_kiwmee_slots', 'send_kiwmee_booking_link']),
+  ...new Set<AgentToolName>([
+    ...SALES_TOOL_NAMES,
+    ...BOOKING_TOOL_NAMES,
+    ...SUPPORT_TOOL_NAMES,
+    ...GENERAL_TOOL_NAMES,
+    'check_kiwmee_slots',
+    'send_kiwmee_booking_link',
+    'check_hr_attendance',
+    'check_hr_leave_quota',
+    'send_hr_checkin_link',
+  ]),
 ]
 
 // Offered on every message whatever the intent guess: keyword routing missed plain
@@ -881,6 +931,7 @@ function filterTools(names: AgentToolName[]) {
 
 const CATALOG_TOOL_NAMES = new Set<string>(['search_products', 'check_stock'])
 const KIWMEE_TOOL_NAMES = new Set<string>(['check_kiwmee_slots', 'send_kiwmee_booking_link'])
+const HR_BRIDGE_TOOL_NAMES = new Set<string>(['check_hr_attendance', 'check_hr_leave_quota', 'send_hr_checkin_link'])
 const INTERNAL_BOOKING_TOOL_NAMES = new Set<string>(BOOKING_TOOL_NAMES.filter((name) =>
   ['check_available_slots', 'book_appointment', 'reschedule_booking', 'check_booking', 'cancel_booking'].includes(name)
 ))
@@ -897,6 +948,7 @@ export function toolsOfferedForShop(
   const features = (shop.features || {}) as Record<string, boolean>
   const qaOnly = features.assistant_qa_only === true
   const kiwmeeActive = isKiwmeeBridgeActive(shop)
+  const hrBridgeActive = isHrBridgeActive(shop)
   let toolSet = filterTools(ROUTED_TOOL_NAMES)
   if (qaOnly) toolSet = MASTER_TOOLS.filter((tool) => qaToolAllowed(tool.name))
   const salesLocked = !salesAutomationEnabled(shop) || options?.catalogEmpty === true
@@ -908,6 +960,9 @@ export function toolsOfferedForShop(
     toolSet = toolSet.filter((tool) => !INTERNAL_BOOKING_TOOL_NAMES.has(tool.name))
   } else {
     toolSet = toolSet.filter((tool) => !KIWMEE_TOOL_NAMES.has(tool.name))
+  }
+  if (!hrBridgeActive) {
+    toolSet = toolSet.filter((tool) => !HR_BRIDGE_TOOL_NAMES.has(tool.name))
   }
   return toolSet
 }
@@ -1552,9 +1607,12 @@ ${paymentInfo}`
   )
 
   const kiwmeeActive = isKiwmeeBridgeActive(shop)
-  const kiwmeeContext = kiwmeeActive
-    ? formatKiwmeeContextForPrompt(await fetchKiwmeeAiContext(getKiwmeeConfig(shop)!))
-    : ''
+  const hrBridgeActive = isHrBridgeActive(shop)
+  const [kiwmeeContext, hrBridgeContext] = await Promise.all([
+    kiwmeeActive ? fetchKiwmeeAiContext(getKiwmeeConfig(shop)!).then(formatKiwmeeContextForPrompt) : Promise.resolve(''),
+    hrBridgeActive ? fetchHrBridgeContext(getHrBridgeConfig(shop)!).then(formatHrBridgeContextForPrompt) : Promise.resolve(''),
+  ])
+  const externalIntegrationsContext = [kiwmeeContext, hrBridgeContext].filter(Boolean).join('\n\n')
 
   // Phase 1.1 (callCenterSupport.ts): judge the customer\'s mood from this message plus
   // their earlier turns, before the prompt is frozen. Zero extra model calls: the levels
@@ -1571,10 +1629,10 @@ ${paymentInfo}`
 
   const dynamicSystemPrompt = qaOnly
     ? `${shopSkillsContext}
-${knowledgeContext}${hoursContext}${kiwmeeContext ? `\n\n${kiwmeeContext}` : ''}
+${knowledgeContext}${hoursContext}${externalIntegrationsContext ? `\n\n${externalIntegrationsContext}` : ''}
 ${historyContext}`
     : `${salesStageContext}${checklistContext}${goldenClosersContext ? `\n\n${goldenClosersContext}` : ''}
-${shopSkillsContext ? `\n\n${shopSkillsContext}` : ''}${agentMemoryContext ? `\n\n${agentMemoryContext}` : ''}${knowledgeContext}${customerProfileContext}${bookingStateContext}${orderStateContext}${documentStateContext}${hoursContext}${supportContext ? `\n\n${supportContext}` : ''}${frustrationContext ? `\n\n${frustrationContext}` : ''}${kiwmeeContext ? `\n\n${kiwmeeContext}` : ''}
+${shopSkillsContext ? `\n\n${shopSkillsContext}` : ''}${agentMemoryContext ? `\n\n${agentMemoryContext}` : ''}${knowledgeContext}${customerProfileContext}${bookingStateContext}${orderStateContext}${documentStateContext}${hoursContext}${supportContext ? `\n\n${supportContext}` : ''}${frustrationContext ? `\n\n${frustrationContext}` : ''}${externalIntegrationsContext ? `\n\n${externalIntegrationsContext}` : ''}
 ${historyContext}`
 
   // Free plan (incl. ended trials): sales automation is locked and orders go to the admin.
@@ -1583,7 +1641,7 @@ ${historyContext}`
   const salesLocked = !salesAutomationEnabled(shop) || catalogEmpty
   const modePrompt = qaOnly ? QA_ONLY_PROMPT : !salesAutomationEnabled(shop)
     ? SALES_LOCKED_PROMPT
-    : catalogEmpty && !kiwmeeActive
+    : catalogEmpty && !kiwmeeActive && !hrBridgeActive
       ? INFO_ONLY_PROMPT
       : hasHighValue
         ? highValuePrompt(valueThreshold)

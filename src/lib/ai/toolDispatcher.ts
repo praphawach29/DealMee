@@ -27,6 +27,14 @@ import {
   getKiwmeeConfig,
   isKiwmeeBridgeActive,
 } from '@/lib/kiwmee/client'
+import {
+  buildLineFlexHrCheckinMessage,
+  fetchHrAttendance,
+  fetchHrBridgeContext,
+  fetchHrLeaveQuota,
+  getHrBridgeConfig,
+  isHrBridgeActive,
+} from '@/lib/hrBridge/client'
 
 const QR_BUCKET = 'qr-codes'
 
@@ -1862,6 +1870,123 @@ export async function executeTool(
             { label: 'จองคิวเลย', url: bookingUrl },
             ...(branch?.myBookingsUrl ? [{ label: 'ดูคิวของฉัน', url: branch.myBookingsUrl }] : []),
           ],
+        },
+      ],
+    }
+  }
+
+  // ── ⏰ EXTERNAL HR / ATTENDANCE BRIDGE TOOLS ──────────────────────────
+  if (toolName === 'check_hr_attendance') {
+    const cfg = getHrBridgeConfig(shop)
+    if (!isHrBridgeActive(shop) || !cfg) {
+      return {
+        resultForAi: 'ร้านนี้ยังไม่ได้เชื่อมต่อระบบลงเวลา HR ภายนอก กรุณาแจ้งให้ติดต่อแอดมิน HR',
+        immediateMessages: [],
+      }
+    }
+    if (!userId) {
+      return {
+        resultForAi: 'ไม่พบรหัส LINE User ID ของผู้ทัก จึงไม่สามารถตรวจสอบข้อมูลลงเวลาส่วนบุคคลได้',
+        immediateMessages: [],
+      }
+    }
+    const res = await fetchHrAttendance(cfg, {
+      lineUserId: userId,
+      date: typeof args.date === 'string' && args.date.trim() ? args.date.trim() : undefined,
+    })
+    if (!res.ok) {
+      return { resultForAi: `ไม่สามารถเช็กข้อมูลลงเวลาได้: ${res.error}`, immediateMessages: [] }
+    }
+    if (!res.data.found) {
+      return {
+        resultForAi: res.data.message || 'ไม่พบข้อมูลพนักงานที่ผูกกับบัญชี LINE นี้ในระบบลงเวลา กรุณาลงทะเบียนพนักงานกับบริษัทก่อน',
+        immediateMessages: [],
+      }
+    }
+    const records = res.data.records || []
+    if (records.length === 0) {
+      return {
+        resultForAi: `คุณ${res.data.employeeName || ''} วันที่ ${res.data.date || ''} ยังไม่มีบันทึกการลงเวลาเข้า-ออกงาน`,
+        immediateMessages: [],
+      }
+    }
+    const lines = records.map((r) => {
+      const checkIn = r.check_in_time || '-'
+      const checkOut = r.check_out_time || 'ยังไม่ลงเวลาออก'
+      const loc = r.check_in_location_name ? ` (${r.check_in_location_name})` : ''
+      return `เข้า ${checkIn}${loc} · ออก ${checkOut} · สถานะ: ${r.status}`
+    })
+    return {
+      resultForAi: `ข้อมูลลงเวลาของคุณ${res.data.employeeName || ''} วันที่ ${res.data.date || ''}: ${lines.join(' | ')}`,
+      immediateMessages: [],
+    }
+  }
+
+  if (toolName === 'check_hr_leave_quota') {
+    const cfg = getHrBridgeConfig(shop)
+    if (!isHrBridgeActive(shop) || !cfg) {
+      return {
+        resultForAi: 'ร้านนี้ยังไม่ได้เชื่อมต่อระบบลงเวลา HR ภายนอก กรุณาแจ้งให้ติดต่อแอดมิน HR',
+        immediateMessages: [],
+      }
+    }
+    if (!userId) {
+      return {
+        resultForAi: 'ไม่พบรหัส LINE User ID ของผู้ทัก จึงไม่สามารถตรวจสอบวันลาคงเหลือได้',
+        immediateMessages: [],
+      }
+    }
+    const res = await fetchHrLeaveQuota(cfg, { lineUserId: userId })
+    if (!res.ok) {
+      return { resultForAi: `ไม่สามารถเช็กวันลาคงเหลือได้: ${res.error}`, immediateMessages: [] }
+    }
+    if (!res.data.found || !res.data.quotas) {
+      return {
+        resultForAi: res.data.message || 'ไม่พบข้อมูลพนักงานที่ผูกกับบัญชี LINE นี้ในระบบลงเวลา',
+        immediateMessages: [],
+      }
+    }
+    const q = res.data.quotas
+    return {
+      resultForAi:
+        `วันลาคงเหลือปี ${res.data.year} ของคุณ${res.data.employeeName || ''}: ` +
+        `ลาป่วยเหลือ ${q.sick.remaining}/${q.sick.total} วัน (ใช้ไป ${q.sick.used}), ` +
+        `ลากิจเหลือ ${q.personal.remaining}/${q.personal.total} วัน (ใช้ไป ${q.personal.used}), ` +
+        `ลาพักร้อนเหลือ ${q.vacation.remaining}/${q.vacation.total} วัน (ใช้ไป ${q.vacation.used})`,
+      immediateMessages: [],
+    }
+  }
+
+  if (toolName === 'send_hr_checkin_link') {
+    const cfg = getHrBridgeConfig(shop)
+    if (!isHrBridgeActive(shop) || !cfg) {
+      return {
+        resultForAi: 'ร้านนี้ยังไม่ได้เชื่อมต่อระบบลงเวลา HR ภายนอก',
+        immediateMessages: [],
+      }
+    }
+    const ctxData = await fetchHrBridgeContext(cfg)
+    const checkinUrl = ctxData?.company?.checkinLiffUrl || ''
+    if (!checkinUrl) {
+      return {
+        resultForAi: 'บริษัทยังไม่ได้ตั้งค่า LIFF ลงเวลา กรุณาแจ้งให้พนักงานติดต่อแอดมิน HR',
+        immediateMessages: [],
+      }
+    }
+    const companyName = ctxData?.company?.name || cfg.companyName || 'ลงเวลาเข้า-ออกงาน'
+    const flex = buildLineFlexHrCheckinMessage({
+      companyName,
+      checkinUrl,
+      note: typeof args.note === 'string' ? args.note.trim() : undefined,
+    })
+    return {
+      resultForAi: `ส่งการ์ดปุ่มกดลงเวลา (${companyName}) ให้พนักงานเรียบร้อยแล้ว ไม่ต้องพิมพ์ URL ซ้ำ`,
+      immediateMessages: [
+        {
+          type: 'flex',
+          content: `เปิดหน้าลงเวลาเข้า-ออกงาน ${companyName}: ${checkinUrl}`,
+          flexData: flex,
+          links: [{ label: 'เปิดหน้าลงเวลา', url: checkinUrl }],
         },
       ],
     }
