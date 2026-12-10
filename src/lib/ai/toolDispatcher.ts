@@ -20,6 +20,13 @@ import { toProductCards } from '@/lib/ai/productCards'
 import { orderPaymentLabel, PAID_ORDER_STATUSES } from '@/lib/orders/paymentState'
 import { SHADOW_READ_TOOLS, shadowBlockedToolMessage } from '@/lib/ai/shadowSandbox'
 import type { CatalogSnapshot } from '@/lib/ai/catalogSnapshot'
+import {
+  buildLineFlexKiwmeeBookingMessage,
+  fetchKiwmeeAiContext,
+  fetchKiwmeeSlots,
+  getKiwmeeConfig,
+  isKiwmeeBridgeActive,
+} from '@/lib/kiwmee/client'
 
 const QR_BUCKET = 'qr-codes'
 
@@ -1737,6 +1744,127 @@ export async function executeTool(
     updateSalesStage(ctx, 'showcase').catch(() => {})
   } else if (['take_order', 'send_payment_qr', 'book_appointment'].includes(toolName)) {
     updateSalesStage(ctx, 'closing').catch(() => {})
+  }
+
+  // ── 📅 KIWMEE BOOKING BRIDGE TOOLS ─────────────────────────────────────
+  if (toolName === 'check_kiwmee_slots') {
+    const cfg = getKiwmeeConfig(shop)
+    if (!isKiwmeeBridgeActive(shop) || !cfg?.baseUrl) {
+      return {
+        resultForAi: 'ร้านนี้ยังไม่ได้เชื่อมต่อระบบจองคิว Kiwmee กรุณาแจ้งลูกค้าให้ติดต่อแอดมิน',
+        immediateMessages: [],
+      }
+    }
+
+    const slug = String(args.branch_slug || '').trim()
+    const date = String(args.date || '').trim()
+    const offeringId = String(args.offering_id || '').trim() || undefined
+    if (!slug || !date) {
+      return {
+        resultForAi: 'กรุณาระบุ branch_slug และ date (YYYY-MM-DD) เพื่อเช็กคิวว่างใน Kiwmee',
+        immediateMessages: [],
+      }
+    }
+
+    const res = await fetchKiwmeeSlots({ baseUrl: cfg.baseUrl, slug, date, offeringId })
+    if (!res.ok) {
+      return {
+        resultForAi: `ไม่สามารถเช็กคิวจาก Kiwmee ได้: ${res.error}`,
+        immediateMessages: [],
+      }
+    }
+
+    const availableSlots = (res.data.slots || []).filter((s) => s.available)
+    const times = availableSlots.map((s) => s.label || s.time)
+    const bookingUrl = res.data.shop.bookingLiffUrl || res.data.shop.bookingUrl || ''
+
+    const immediateMessages: CustomerMessage[] = []
+    if (bookingUrl && times.length > 0 && !ctx.dryRun) {
+      const flex = buildLineFlexKiwmeeBookingMessage({
+        brandName: cfg.brandName,
+        branchName: res.data.shop.name,
+        dateLabel: date,
+        availableTimes: times,
+        bookingUrl,
+      })
+      immediateMessages.push({
+        type: 'flex',
+        content: `เวลาว่างวันที่ ${date} (${res.data.shop.name}): ${times.slice(0, 8).join(', ')} — จองคิวได้ที่ ${bookingUrl}`,
+        flexData: flex,
+        links: [{ label: 'จองคิวเลย', url: bookingUrl }],
+      })
+    }
+
+    return {
+      resultForAi: times.length > 0
+        ? `สาขา ${res.data.shop.name} วันที่ ${date} มีเวลาว่าง ${times.length} รอบ: ${times.join(', ')}${immediateMessages.length > 0 ? ' (ส่งการ์ดปุ่มกดจองคิวให้ลูกค้าแล้ว)' : bookingUrl ? ` | ลิงก์จองคิว: ${bookingUrl}` : ''}`
+        : `สาขา ${res.data.shop.name} วันที่ ${date} ไม่มีคิวว่างแล้ว กรุณาแนะนำลูกค้าเลือกวันอื่นหรือสาขาอื่น${bookingUrl ? ` (ลิงก์จอง: ${bookingUrl})` : ''}`,
+      immediateMessages,
+    }
+  }
+
+  if (toolName === 'send_kiwmee_booking_link') {
+    const cfg = getKiwmeeConfig(shop)
+    if (!isKiwmeeBridgeActive(shop) || !cfg) {
+      return {
+        resultForAi: 'ร้านนี้ยังไม่ได้เชื่อมต่อระบบจองคิว Kiwmee กรุณาแจ้งลูกค้าให้ติดต่อแอดมิน',
+        immediateMessages: [],
+      }
+    }
+
+    const kiwmeeCtx = await fetchKiwmeeAiContext(cfg)
+    if (!kiwmeeCtx) {
+      return {
+        resultForAi: 'ไม่สามารถดึงข้อมูลสาขาและลิงก์จองคิวจาก Kiwmee ได้ในขณะนี้',
+        immediateMessages: [],
+      }
+    }
+
+    const wantedSlug = String(args.branch_slug || '').trim().toLowerCase()
+    const branch = wantedSlug
+      ? kiwmeeCtx.branches.find((b) => b.slug.toLowerCase() === wantedSlug)
+      : kiwmeeCtx.branches.length === 1
+        ? kiwmeeCtx.branches[0]
+        : null
+
+    const bookingUrl =
+      branch?.bookingLiffUrl ||
+      branch?.bookingUrl ||
+      kiwmeeCtx.brand.bookingLiffUrl ||
+      kiwmeeCtx.brand.directoryUrl ||
+      ''
+
+    if (!bookingUrl) {
+      return {
+        resultForAi: 'ยังไม่มีลิงก์จองคิวสำหรับสาขานี้ในระบบ Kiwmee',
+        immediateMessages: [],
+      }
+    }
+
+    const branchName = branch?.name || kiwmeeCtx.brand.name
+    const flex = buildLineFlexKiwmeeBookingMessage({
+      brandName: kiwmeeCtx.brand.name,
+      branchName,
+      todayHours: branch?.todayHours,
+      note: typeof args.note === 'string' ? args.note.trim() : undefined,
+      bookingUrl,
+      myBookingsUrl: branch?.myBookingsUrl,
+    })
+
+    return {
+      resultForAi: `ส่งการ์ดปุ่มกดจองคิว Kiwmee (${branchName}) ให้ลูกค้าเรียบร้อยแล้ว ไม่ต้องพิมพ์ URL ซ้ำ`,
+      immediateMessages: [
+        {
+          type: 'flex',
+          content: `จองคิว ${branchName} ผ่าน Kiwmee: ${bookingUrl}`,
+          flexData: flex,
+          links: [
+            { label: 'จองคิวเลย', url: bookingUrl },
+            ...(branch?.myBookingsUrl ? [{ label: 'ดูคิวของฉัน', url: branch.myBookingsUrl }] : []),
+          ],
+        },
+      ],
+    }
   }
 
   // Every tool offered to the model has a handler above; anything else (an old or
