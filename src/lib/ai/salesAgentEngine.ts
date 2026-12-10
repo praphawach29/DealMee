@@ -41,6 +41,12 @@ import { redactPii } from '@/lib/ai/redactPii'
 import { createShadowExecutor, SHADOW_READ_TOOLS } from '@/lib/ai/shadowSandbox'
 import { shadowSkillContext, type ShadowSkillReplay } from '@/lib/ai/shadowSkills'
 import { QA_ONLY_PROMPT, qaToolAllowed, formatQaCatalogContext } from '@/lib/ai/assistantPolicy'
+import {
+  fetchKiwmeeAiContext,
+  formatKiwmeeContextForPrompt,
+  getKiwmeeConfig,
+  isKiwmeeBridgeActive,
+} from '@/lib/kiwmee/client'
 import { buildKnowledgeQuery } from '@/lib/ai/knowledgeQuery'
 import { codPaymentInfoLine, shopCodEnabled } from '@/lib/ai/codPolicy'
 import { salesRules } from '@/lib/ai/salesPrompt'
@@ -159,6 +165,8 @@ export type AgentToolName =
   | 'reschedule_booking'
   | 'check_booking'
   | 'cancel_booking'
+  | 'check_kiwmee_slots'
+  | 'send_kiwmee_booking_link'
   | 'calculate_shipping'
   | 'save_lead'
   | 'update_customer_note'
@@ -620,6 +628,31 @@ const MASTER_TOOLS = [
       required: [],
     },
   },
+  {
+    name: 'check_kiwmee_slots',
+    description: 'เช็กเวลาว่างสดจากระบบจองคิว Kiwmee สำหรับสาขาและวันที่ต้องการ',
+    parameters: {
+      type: 'object',
+      properties: {
+        branch_slug: { type: 'string', description: 'slug ของสาขาใน Kiwmee (ดูจากข้อมูลสาขาในระบบ)' },
+        date: { type: 'string', description: 'วันที่ต้องการเช็ก รูปแบบ YYYY-MM-DD เช่น 2026-12-15' },
+        offering_id: { type: 'string', description: 'รหัสบริการ (offeringId) ถ้าลูกค้าเลือกบริการแล้ว' },
+      },
+      required: ['branch_slug', 'date'],
+    },
+  },
+  {
+    name: 'send_kiwmee_booking_link',
+    description: 'ส่งการ์ดปุ่มกดจองคิว Kiwmee LIFF ให้ลูกค้ากดเข้าไปจองด้วยตัวเอง (ห้ามจองลง DealMee เอง)',
+    parameters: {
+      type: 'object',
+      properties: {
+        branch_slug: { type: 'string', description: 'slug ของสาขาใน Kiwmee ถ้าลูกค้าระบุสาขา' },
+        note: { type: 'string', description: 'ข้อความแนะนำสั้น ๆ บนการ์ด เช่น แนะนำแพ็กเกจหรือเวลาที่ลูกค้าสนใจ' },
+      },
+      required: [],
+    },
+  },
 
   // ── 👤 Customer ───────────────────────────────────────────────────────────────
   {
@@ -813,7 +846,7 @@ const GENERAL_TOOL_NAMES: AgentToolName[] = [
 ]
 
 const ROUTED_TOOL_NAMES: AgentToolName[] = [
-  ...new Set([...SALES_TOOL_NAMES, ...BOOKING_TOOL_NAMES, ...SUPPORT_TOOL_NAMES, ...GENERAL_TOOL_NAMES]),
+  ...new Set<AgentToolName>([...SALES_TOOL_NAMES, ...BOOKING_TOOL_NAMES, ...SUPPORT_TOOL_NAMES, ...GENERAL_TOOL_NAMES, 'check_kiwmee_slots', 'send_kiwmee_booking_link']),
 ]
 
 // Offered on every message whatever the intent guess: keyword routing missed plain
@@ -831,6 +864,10 @@ function filterTools(names: AgentToolName[]) {
 }
 
 const CATALOG_TOOL_NAMES = new Set<string>(['search_products', 'check_stock'])
+const KIWMEE_TOOL_NAMES = new Set<string>(['check_kiwmee_slots', 'send_kiwmee_booking_link'])
+const INTERNAL_BOOKING_TOOL_NAMES = new Set<string>(BOOKING_TOOL_NAMES.filter((name) =>
+  ['check_available_slots', 'book_appointment', 'reschedule_booking', 'check_booking', 'cancel_booking'].includes(name)
+))
 
 /**
  * Tools the model is allowed to see for this shop. Same filters as the planning
@@ -843,6 +880,7 @@ export function toolsOfferedForShop(
 ) {
   const features = (shop.features || {}) as Record<string, boolean>
   const qaOnly = features.assistant_qa_only === true
+  const kiwmeeActive = isKiwmeeBridgeActive(shop)
   let toolSet = filterTools(ROUTED_TOOL_NAMES)
   if (qaOnly) toolSet = MASTER_TOOLS.filter((tool) => qaToolAllowed(tool.name))
   const salesLocked = !salesAutomationEnabled(shop) || options?.catalogEmpty === true
@@ -850,6 +888,11 @@ export function toolsOfferedForShop(
   // No products: searching the catalog can only answer "ไม่พบสินค้า", which the
   // model repeated to customers of shops whose offer lives in the knowledge base.
   if (options?.catalogEmpty === true) toolSet = toolSet.filter((tool) => !CATALOG_TOOL_NAMES.has(tool.name))
+  if (kiwmeeActive) {
+    toolSet = toolSet.filter((tool) => !INTERNAL_BOOKING_TOOL_NAMES.has(tool.name))
+  } else {
+    toolSet = toolSet.filter((tool) => !KIWMEE_TOOL_NAMES.has(tool.name))
+  }
   return toolSet
 }
 
@@ -1492,12 +1535,17 @@ ${paymentInfo}`
     detectCustomerLanguage(userQuery, recentCustomerMessages) === 'en' ? 'en' : 'th',
   )
 
+  const kiwmeeActive = isKiwmeeBridgeActive(shop)
+  const kiwmeeContext = kiwmeeActive
+    ? formatKiwmeeContextForPrompt(await fetchKiwmeeAiContext(getKiwmeeConfig(shop)!))
+    : ''
+
   const dynamicSystemPrompt = qaOnly
     ? `${shopSkillsContext}
-${knowledgeContext}${hoursContext}
+${knowledgeContext}${hoursContext}${kiwmeeContext ? `\n\n${kiwmeeContext}` : ''}
 ${historyContext}`
     : `${salesStageContext}${checklistContext}${goldenClosersContext ? `\n\n${goldenClosersContext}` : ''}
-${shopSkillsContext ? `\n\n${shopSkillsContext}` : ''}${agentMemoryContext ? `\n\n${agentMemoryContext}` : ''}${knowledgeContext}${customerProfileContext}${bookingStateContext}${orderStateContext}${documentStateContext}${hoursContext}
+${shopSkillsContext ? `\n\n${shopSkillsContext}` : ''}${agentMemoryContext ? `\n\n${agentMemoryContext}` : ''}${knowledgeContext}${customerProfileContext}${bookingStateContext}${orderStateContext}${documentStateContext}${hoursContext}${kiwmeeContext ? `\n\n${kiwmeeContext}` : ''}
 ${historyContext}`
 
   // Free plan (incl. ended trials): sales automation is locked and orders go to the admin.
@@ -1506,7 +1554,7 @@ ${historyContext}`
   const salesLocked = !salesAutomationEnabled(shop) || catalogEmpty
   const modePrompt = qaOnly ? QA_ONLY_PROMPT : !salesAutomationEnabled(shop)
     ? SALES_LOCKED_PROMPT
-    : catalogEmpty
+    : catalogEmpty && !kiwmeeActive
       ? INFO_ONLY_PROMPT
       : hasHighValue
         ? highValuePrompt(valueThreshold)

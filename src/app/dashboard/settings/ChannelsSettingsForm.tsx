@@ -4,6 +4,7 @@ import { Suspense, useState } from 'react'
 import { updateChannelSettings } from './actions'
 import AdminLineNotificationCard from './AdminLineNotificationCard'
 import FacebookConnectCard from './FacebookConnectCard'
+import KiwmeeBridgeCard from './KiwmeeBridgeCard'
 import { MARKETPLACE_CHANNELS_ENABLED } from '@/lib/channels/availability'
 import {
   Save,
@@ -486,6 +487,12 @@ export default function ChannelsSettingsForm({ shop }: { shop: ShopChannelData }
               initialAdminUserId={shop.owner_line_id || shop.features?.admin_line_user_id}
             />
           </div>
+
+          <KiwmeeBridgeCard
+            initialEnabled={Boolean(shop.features?.kiwmee_integration?.enabled)}
+            initialAiContextUrl={shop.features?.kiwmee_integration?.aiContextUrl || ''}
+            initialBrandName={shop.features?.kiwmee_integration?.brandName || ''}
+          />
         </div>
       </section>
 

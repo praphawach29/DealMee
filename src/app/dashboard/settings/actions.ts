@@ -14,6 +14,7 @@ import { getOrCreateShopForUser } from '@/lib/shopHelper'
 import { facebookPageConflictMessage, facebookPageUsedByOtherShop, fetchLineBotInfo, lineOaUsedByOtherShop } from '@/lib/shop/channelOwnership'
 import { buildAutoGreeting } from '@/lib/businessGreeting'
 import { upsertCustomerProfile } from '@/lib/customerMemory'
+import { fetchKiwmeeAiContext, parseKiwmeeAiContextUrl } from '@/lib/kiwmee/client'
 
 export async function updateBotSettings(formData: FormData) {
   const supabase = await createClient()
@@ -827,4 +828,97 @@ export async function saveManualAdminLineIdAction(lineUserId: string) {
   if (error) return { error: `บันทึกไม่สำเร็จ: ${error.message}` }
   revalidatePath('/dashboard/settings')
   return { success: `เชื่อมต่อแอดมิน (${adminName}) เรียบร้อยแล้ว` }
+}
+
+/** Tests a Kiwmee AI Context URL and returns brand + branch summary without saving. */
+export async function testKiwmeeConnection(aiContextUrl: string) {
+  const supabase = await createClient()
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) return { error: 'กรุณาเข้าสู่ระบบอีกครั้ง' }
+
+  const parsed = parseKiwmeeAiContextUrl(aiContextUrl)
+  if (!parsed.ok) {
+    return { error: parsed.error }
+  }
+
+  const ctx = await fetchKiwmeeAiContext(
+    { enabled: true, aiContextUrl: parsed.aiContextUrl, baseUrl: parsed.baseUrl, brandId: parsed.brandId },
+    { bypassCache: true }
+  )
+  if (!ctx) {
+    return { error: 'ไม่สามารถดึงข้อมูลจาก Kiwmee ได้ กรุณาตรวจสอบว่า URL ถูกต้องและแบรนด์มีสาขาเปิดใช้งานอยู่' }
+  }
+
+  return {
+    success: `เชื่อมต่อสำเร็จ: แบรนด์ "${ctx.brand.name}" (${ctx.branches.length} สาขา)`,
+    brandName: ctx.brand.name,
+    branchCount: ctx.branches.length,
+    branches: ctx.branches.map((b) => ({ slug: b.slug, name: b.name, offeringsCount: (b.offerings || []).length })),
+    parsed,
+  }
+}
+
+/** Saves Kiwmee booking bridge settings into `shops.features.kiwmee_integration`. */
+export async function updateKiwmeeSettings(params: { enabled: boolean; aiContextUrl: string }) {
+  const supabase = await createClient()
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) return { error: 'กรุณาเข้าสู่ระบบอีกครั้ง' }
+
+  const shop = await getOrCreateShopForUser(supabase, user)
+  if (!shop?.id) return { error: 'ไม่พบข้อมูลร้านค้า' }
+
+  const rawUrl = (params.aiContextUrl || '').trim()
+  let parsedData: { aiContextUrl: string; baseUrl: string; brandId: string } | null = null
+  let brandName: string | undefined = shop.features?.kiwmee_integration?.brandName
+
+  if (params.enabled || rawUrl) {
+    const parsed = parseKiwmeeAiContextUrl(rawUrl)
+    if (!parsed.ok) {
+      return { error: parsed.error }
+    }
+    parsedData = parsed
+    if (params.enabled) {
+      const ctx = await fetchKiwmeeAiContext(
+        { enabled: true, aiContextUrl: parsed.aiContextUrl, baseUrl: parsed.baseUrl, brandId: parsed.brandId },
+        { bypassCache: true }
+      )
+      if (!ctx) {
+        return { error: 'ไม่สามารถเชื่อมต่อ Kiwmee AI Context URL นี้ได้ กรุณาตรวจสอบ URL อีกครั้ง' }
+      }
+      brandName = ctx.brand.name
+    }
+  }
+
+  const currentFeatures = (shop.features && typeof shop.features === 'object') ? shop.features : {}
+  const updatedFeatures = {
+    ...currentFeatures,
+    kiwmee_integration: {
+      enabled: Boolean(params.enabled && parsedData),
+      aiContextUrl: parsedData?.aiContextUrl || '',
+      baseUrl: parsedData?.baseUrl || '',
+      brandId: parsedData?.brandId || '',
+      brandName: brandName || '',
+      updatedAt: new Date().toISOString(),
+    },
+  }
+
+  const { error } = await supabase
+    .from('shops')
+    .update({
+      features: updatedFeatures,
+      updated_at: new Date().toISOString(),
+    })
+    .eq('id', shop.id)
+
+  if (error) {
+    return { error: `บันทึกการเชื่อมต่อ Kiwmee ไม่สำเร็จ: ${error.message}` }
+  }
+
+  revalidatePath('/dashboard/settings')
+  return {
+    success: params.enabled
+      ? `เปิดใช้งานการเชื่อมต่อ Kiwmee${brandName ? ` (${brandName})` : ''} เรียบร้อยแล้ว`
+      : 'บันทึกการตั้งค่า Kiwmee เรียบร้อยแล้ว',
+    brandName,
+  }
 }
