@@ -34,3 +34,31 @@ test('a reply the model already spaced is left alone', () => {
 test('a short reply stays as it is', () => {
   assert.equal(addParagraphBreaks('ได้ค่ะ\nพรุ่งนี้ส่งให้นะคะ'), 'ได้ค่ะ\nพรุ่งนี้ส่งให้นะคะ')
 })
+
+// Second CheckMee screenshot: the model spaced the intro and closing line but not the steps.
+test('steps inside an already spaced reply still get headings and blank lines', () => {
+  const raw = [
+    'พนักงานส่ง OT ใน LINE ได้ 2 แบบตามนี้ค่ะ',
+    '',
+    '1. บันทึก OT ล่วงหน้า: กดเมนู "บันทึก OT" เลือกวัน ใส่เหตุผล',
+    '2. กดตามเวลาจริง: กดปุ่ม "เริ่มทำ OT" ตอนเริ่ม และกด "สิ้นสุด OT" เมื่องานเสร็จค่ะ',
+    '',
+    'ติดขัดตรงขั้นตอนไหน แจ้งน้อง Check ช่วยดูต่อได้ทันทีนะคะ',
+  ].join('\n')
+  assert.equal(addParagraphBreaks(raw), [
+    'พนักงานส่ง OT ใน LINE ได้ 2 แบบตามนี้ค่ะ',
+    '',
+    '1. บันทึก OT ล่วงหน้า',
+    'กดเมนู "บันทึก OT" เลือกวัน ใส่เหตุผล',
+    '',
+    '2. กดตามเวลาจริง',
+    'กดปุ่ม "เริ่มทำ OT" ตอนเริ่ม และกด "สิ้นสุด OT" เมื่องานเสร็จค่ะ',
+    '',
+    'ติดขัดตรงขั้นตอนไหน แจ้งน้อง Check ช่วยดูต่อได้ทันทีนะคะ',
+  ].join('\n'))
+})
+
+test('formatting twice changes nothing', () => {
+  const once = addParagraphBreaks(RAW)
+  assert.equal(addParagraphBreaks(once), once)
+})
