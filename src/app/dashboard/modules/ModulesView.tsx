@@ -35,6 +35,7 @@ export default function ModulesView({
     product_recommend: initialFeatures?.product_recommend ?? true,
     admin_notify: initialFeatures?.admin_notify ?? true,
     upset_alert: initialFeatures?.upset_alert ?? false,
+    helpdesk_tickets: initialFeatures?.helpdesk_tickets === true,
     official_letters: initialFeatures?.official_letters ?? false,
   })
 
@@ -179,6 +180,13 @@ export default function ModulesView({
       description: 'AI อ่านทุกข้อความลูกค้า ถ้าดูไม่พอใจ (ของช้า ส่งผิด รอนาน) จะส่ง LINE หาเจ้าของร้านทันที บอทยังตอบต่อตามปกติ แจ้งไม่เกินชั่วโมงละครั้งต่อแชท ต้องเปิด "แจ้งเตือนแอดมิน" ด้วย',
       icon: 'sentiment_dissatisfied',
       color: 'text-orange-600 bg-orange-500/10',
+    },
+    {
+      id: 'helpdesk_tickets',
+      name: 'ระบบเคสบริการลูกค้า (Helpdesk)',
+      description: 'เปิดเคสเมื่อส่งต่อแอดมิน ติดตามสถานะในกล่องข้อความ บอทพักจนกว่าจะปิดเคส',
+      icon: 'support_agent',
+      color: 'text-indigo-600 bg-indigo-500/10',
     },
     {
       id: 'official_letters',

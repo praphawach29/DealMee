@@ -2,7 +2,8 @@ import { NextRequest, NextResponse, after } from 'next/server'
 import { botMayReplyNow } from '@/lib/shop/businessHours'
 import { notifyQuotaExhausted } from '@/lib/billing/ownerAlerts'
 import { linkPlatformOwnerFromShopOa } from '@/lib/billing/platformLineAlerts'
-import { adminPausePayload, isPauseExpired, resumePayload } from '@/lib/inbox/adminPause'
+import { activeTicket, adminPausePayload, isPauseExpired, resumeIfUnchanged } from '@/lib/inbox/adminPause'
+import { openHelpdeskTicket } from '@/lib/inbox/helpdeskHandoff'
 import { isHandoffRequest } from '@/lib/ai/thaiMatch'
 import { alertIfUpset } from '@/lib/ai/upsetAlert'
 import { verifyLineSignature } from '@/lib/line/signature'
@@ -425,7 +426,16 @@ async function processLineEvents({
 
       if (isPauseCommand) {
         console.log(`[Webhook] Explicit pause command detected for ${userId}`)
-        await supabase.from('conversations').update(adminPausePayload()).eq('id', conv.id)
+        if (features.helpdesk_tickets === true) {
+          try {
+            await openHelpdeskTicket({ db: supabase, shopId: shop.id, conversationId: conv.id, args: { reason: cleanText } })
+          } catch (err) {
+            console.error('[Webhook] Helpdesk ticket open failed:', err)
+            await supabase.from('conversations').update(adminPausePayload()).eq('id', conv.id)
+          }
+        } else {
+          await supabase.from('conversations').update(adminPausePayload()).eq('id', conv.id)
+        }
         if (replyToken && lineToken) {
           await sendLineReply(replyToken, 'รับเรื่องเรียบร้อยแล้วค่ะ น้องบอทได้หยุดการตอบชั่วคราวและประสานงานเจ้าหน้าที่แอดมินให้แล้วนะคะ สักครู่จะมีเจ้าหน้าที่เข้ามาดูแลค่ะ 😊', lineToken)
         }
@@ -434,12 +444,13 @@ async function processLineEvents({
 
       if (conv.status === 'human') {
         // Hand the chat back once the admin's hour is up (the cron does the same for
-        // chats whose customer never writes again)
-        const isExplicitReset = cleanText.startsWith('/ai') || (await isPauseExpired(supabase, conv))
+        // chats whose customer never writes again). An active helpdesk ticket keeps the
+        // bot muted until an admin explicitly closes the case.
+        const hasActiveCase = await activeTicket(supabase, conv.id).catch(() => ({ id: 'unknown', status: 'open' }))
+        const canResume = !hasActiveCase && (cleanText.startsWith('/ai') || (await isPauseExpired(supabase, conv)))
 
-        if (isExplicitReset) {
+        if (canResume && (await resumeIfUnchanged(supabase, conv))) {
           console.log(`[Webhook] Auto-resuming AI mode for ${userId} (1-Hour Auto-Pause expired or explicit reset)`)
-          await supabase.from('conversations').update(resumePayload()).eq('id', conv.id)
           conv.status = 'ai'
           conv.ai_mode = 'auto'
           if (cleanText.startsWith('/ai') && replyToken && lineToken) {

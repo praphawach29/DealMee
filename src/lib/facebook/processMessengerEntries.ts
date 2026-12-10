@@ -5,7 +5,8 @@
  * from the page id). Both verify the request, answer Meta, then call this in after().
  */
 import { notifyQuotaExhausted } from '@/lib/billing/ownerAlerts'
-import { adminPausePayload, isPauseExpired, resumePayload } from '@/lib/inbox/adminPause'
+import { activeTicket, adminPausePayload, isPauseExpired, resumeIfUnchanged } from '@/lib/inbox/adminPause'
+import { openHelpdeskTicket } from '@/lib/inbox/helpdeskHandoff'
 import { isHandoffRequest } from '@/lib/ai/thaiMatch'
 import { alertIfUpset } from '@/lib/ai/upsetAlert'
 import { createAdminClient } from '@/lib/supabase/admin'
@@ -166,7 +167,16 @@ export async function processMessengerEntries({
 
       if (isPauseCommand) {
         console.log(`[Facebook Webhook] Explicit pause command detected for PSID: ${senderPsid}`)
-        await supabase.from('conversations').update(adminPausePayload()).eq('id', conv.id)
+        if (features.helpdesk_tickets === true) {
+          try {
+            await openHelpdeskTicket({ db: supabase, shopId: shop_id, conversationId: conv.id, args: { reason: cleanText } })
+          } catch (err) {
+            console.error('[Facebook Webhook] Helpdesk ticket open failed:', err)
+            await supabase.from('conversations').update(adminPausePayload()).eq('id', conv.id)
+          }
+        } else {
+          await supabase.from('conversations').update(adminPausePayload()).eq('id', conv.id)
+        }
 
         if (pageToken) {
           await sendFacebookMessage(
@@ -180,11 +190,11 @@ export async function processMessengerEntries({
 
       // 7. Check if Admin Takeover is active
       if (conv.status === 'human') {
-        const isExplicitReset = cleanText.startsWith('/ai') || (await isPauseExpired(supabase, conv))
+        const hasActiveCase = await activeTicket(supabase, conv.id).catch(() => ({ id: 'unknown', status: 'open' }))
+        const canResume = !hasActiveCase && (cleanText.startsWith('/ai') || (await isPauseExpired(supabase, conv)))
 
-        if (isExplicitReset) {
+        if (canResume && (await resumeIfUnchanged(supabase, conv))) {
           console.log(`[Facebook Webhook] Auto-resuming AI mode for PSID ${senderPsid}`)
-          await supabase.from('conversations').update(resumePayload()).eq('id', conv.id)
           conv.status = 'ai'
           conv.ai_mode = 'auto'
           if (cleanText.startsWith('/ai') && pageToken) {

@@ -50,6 +50,13 @@ import {
 import { buildKnowledgeQuery } from '@/lib/ai/knowledgeQuery'
 import { codPaymentInfoLine, shopCodEnabled } from '@/lib/ai/codPolicy'
 import { salesRules } from '@/lib/ai/salesPrompt'
+import {
+  buildHandoverSummary,
+  detectFrustration,
+  frustrationPromptContext,
+  troubleshootingPromptContext,
+  type FrustrationResult,
+} from '@/lib/ai/callCenterSupport'
 import { shopSkillsRetrievalEnabled } from '@/lib/ai/shopSkillsRollout'
 import { greetingOnlyReply, promisesHumanFollowUp, shouldBlockGreetingHandoff } from '@/lib/ai/handoffGuard'
 import { replyIgnoresQuestion, stripEchoedQuestion } from '@/lib/ai/ignoredQuestion'
@@ -360,6 +367,14 @@ export interface PlanningState {
   replyCorrectionDeadline?: AbortSignal
   /** The shop turned on the finish check (finishCheck.ts): judge the draft, maybe do one more read-only pass */
   finishCheck?: boolean
+  /**
+   * Phase 1.1 call-center intelligence (callCenterSupport.ts): how frustrated the
+   * customer is this turn (0-3). Level 2 shapes the reply (Empathy First),
+   * Level 3 forces a handover to a human with a case summary.
+   */
+  frustration?: FrustrationResult
+  /** The customer's earlier turns this turn was judged against (for the handover summary) */
+  frustrationHistory?: string[]
   /** The customer's checklist from earlier messages, as stored on the conversation */
   salesChecklist?: SalesChecklist | null
   /** The recent chat as the reply prompt shows it, for the finish check */
@@ -729,6 +744,7 @@ const MASTER_TOOLS = [
       properties: {
         reason: { type: 'string', description: 'เหตุผลที่ต้องการ Human Agent' },
         urgency: { type: 'string', description: 'urgent หรือ normal' },
+        case_summary: { type: 'string', description: 'สรุปเคส 4 บรรทัด ให้แอดมินอ่านเข้าใจทันทีโดยไม่ต้องไล่อ่านทั้งแชท: ปัญหา / เกิดอะไรขึ้นก่อนหน้า / อารมณ์ลูกค้า / ช่องทางติดต่อ — ใส่เมื่อลูกค้ามีปัญหาหรือโกรธ' },
         customer_name: { type: 'string', description: 'ชื่อลูกค้า (ถ้าลูกค้าให้มา)' },
         phone: { type: 'string', description: 'เบอร์โทรหรือช่องทางติดต่อของลูกค้า (ถ้าลูกค้าให้มา)' },
         interest: { type: 'string', description: 'สิ่งที่ลูกค้าสนใจ เช่น สินค้า แพ็กเกจ จำนวน งบประมาณ' },
@@ -1540,12 +1556,25 @@ ${paymentInfo}`
     ? formatKiwmeeContextForPrompt(await fetchKiwmeeAiContext(getKiwmeeConfig(shop)!))
     : ''
 
+  // Phase 1.1 (callCenterSupport.ts): judge the customer\'s mood from this message plus
+  // their earlier turns, before the prompt is frozen. Zero extra model calls: the levels
+  // are rule-based; the existing TypeSafe "upset" check stays separate (alerting/model choice).
+  const frustration = detectFrustration({ message: userQuery, recentCustomerMessages })
+  if (frustration.level > 0) {
+    console.log(
+      `[Frustration] Level ${frustration.level} (${frustration.signals.join(',')}) in ${conversationId}`
+    )
+  }
+  // 1.2: support-issue turns get one-question-at-a-time troubleshooting rules.
+  const supportContext = troubleshootingPromptContext(frustration.supportIssue, frustration.level)
+  const frustrationContext = frustrationPromptContext(frustration.level)
+
   const dynamicSystemPrompt = qaOnly
     ? `${shopSkillsContext}
 ${knowledgeContext}${hoursContext}${kiwmeeContext ? `\n\n${kiwmeeContext}` : ''}
 ${historyContext}`
     : `${salesStageContext}${checklistContext}${goldenClosersContext ? `\n\n${goldenClosersContext}` : ''}
-${shopSkillsContext ? `\n\n${shopSkillsContext}` : ''}${agentMemoryContext ? `\n\n${agentMemoryContext}` : ''}${knowledgeContext}${customerProfileContext}${bookingStateContext}${orderStateContext}${documentStateContext}${hoursContext}${kiwmeeContext ? `\n\n${kiwmeeContext}` : ''}
+${shopSkillsContext ? `\n\n${shopSkillsContext}` : ''}${agentMemoryContext ? `\n\n${agentMemoryContext}` : ''}${knowledgeContext}${customerProfileContext}${bookingStateContext}${orderStateContext}${documentStateContext}${hoursContext}${supportContext ? `\n\n${supportContext}` : ''}${frustrationContext ? `\n\n${frustrationContext}` : ''}${kiwmeeContext ? `\n\n${kiwmeeContext}` : ''}
 ${historyContext}`
 
   // Free plan (incl. ended trials): sales automation is locked and orders go to the admin.
@@ -1596,7 +1625,17 @@ ${historyContext}`
   const language = detectCustomerLanguage(userQuery, recentCustomerMessages)
 
   const baseExecutor = toolExecutor || realExecuteTool
-  const executor = guardQaOnlyExecutor(qaOnly, shadowReplay ? createShadowExecutor(baseExecutor) : baseExecutor)
+  const guardedExecutor = guardQaOnlyExecutor(qaOnly, shadowReplay ? createShadowExecutor(baseExecutor) : baseExecutor)
+  // A model-initiated handoff and the engine's fallback must carry the same
+  // priority and case context; otherwise an urgent ticket can miss its SLA.
+  const executor: ToolExecutor = (tool, args, ctx) => {
+    if (tool !== 'request_human_agent' || shop.features?.helpdesk_tickets !== true) return guardedExecutor(tool, args, ctx)
+    return guardedExecutor(tool, { ...args,
+      urgency: frustration.level === 3 ? 'urgent' : args.urgency,
+      case_summary: args.case_summary || buildHandoverSummary({level: frustration.level, message: userQuery,
+        recentCustomerMessages, customerName: args.customer_name, phone: args.phone}),
+    }, ctx)
+  }
   const toolCtx: ToolExecutionContext = {
     shopId: shop.id,
     catalogEmpty,
@@ -1646,6 +1685,8 @@ ${historyContext}`
       shadowReplay: Boolean(shadowReplay),
       maxSteps: shadowReplay ? (shadowReplay.maxSteps ?? 3) : undefined,
       finishCheck: useFinishCheck,
+      frustration,
+      frustrationHistory: recentCustomerMessages.slice(-6),
       salesChecklist,
       historyText: historyContext,
       groundingChunks: loadedKnowledge.chunks.map((chunk) => ({ id: chunk.id, content: chunk.content })),
@@ -2168,8 +2209,33 @@ async function applyGrounding(state: PlanningState, finalText: string): Promise<
         urgency: 'normal',
       }, state.toolCtx)
       state.toolCallsExecuted.push({ name: 'request_human_agent', args: { reason: 'promised_follow_up' } })
+      handedOff = true
     } catch (err) {
       console.error('[handoff] promised follow-up handoff failed:', err instanceof Error ? err.message : err)
+    }
+  }
+  // Phase 1.1: a Level-3 turn (rage words / threats — callCenterSupport.ts) must reach a
+  // human no matter what the draft says. If the model didn't hand off, do it now with the
+  // 4-line case summary so the admin reads the case, not the shouting.
+  const frustrationLevel = state.frustration?.level ?? 0
+  if (!handedOff && frustrationLevel >= 3) {
+    const firstUserTurn = state.turns.find((turn) => turn.role === 'user')
+    const latestText = firstUserTurn && 'text' in firstUserTurn ? firstUserTurn.text : customerMessage
+    const caseSummary = buildHandoverSummary({
+      level: frustrationLevel,
+      message: latestText,
+      recentCustomerMessages: state.frustrationHistory || [],
+    })
+    try {
+      await state.executor('request_human_agent', {
+        reason: 'ลูกค้าโกรธจัด (Level 3) ส่งต่อแอดมินทันที',
+        urgency: 'urgent',
+        case_summary: caseSummary,
+      }, state.toolCtx)
+      state.toolCallsExecuted.push({ name: 'request_human_agent', args: { reason: 'frustration_level_3' } })
+      handedOff = true
+    } catch (err) {
+      console.error('[frustration] Level-3 handoff failed:', err instanceof Error ? err.message : err)
     }
   }
   return reply
