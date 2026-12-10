@@ -178,7 +178,8 @@ export async function fetchKiwmeeAiContext(
       cache: 'no-store',
     })
     if (!res.ok) return null
-    const data = (await res.json()) as KiwmeeBrandContext
+    const raw = await res.json()
+    const data = (raw?.data && typeof raw.data === 'object' ? raw.data : raw) as KiwmeeBrandContext
     if (!data?.brand?.id || !Array.isArray(data.branches)) return null
 
     if (contextCache.size >= MAX_CACHE_ENTRIES) {
@@ -194,6 +195,24 @@ export async function fetchKiwmeeAiContext(
   }
 }
 
+/** Normalizes YYYY-MM-DD or DD/MM/YYYY (including Thai Buddhist Era years) into YYYY-MM-DD. */
+export function normalizeKiwmeeDate(rawDate: string): string {
+  const s = String(rawDate || '').trim()
+  const iso = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/)
+  if (iso) {
+    let year = Number(iso[1])
+    if (year >= 2400) year -= 543
+    return `${String(year).padStart(4, '0')}-${iso[2].padStart(2, '0')}-${iso[3].padStart(2, '0')}`
+  }
+  const dmy = s.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/)
+  if (dmy) {
+    let year = Number(dmy[3])
+    if (year >= 2400) year -= 543
+    return `${String(year).padStart(4, '0')}-${dmy[2].padStart(2, '0')}-${dmy[1].padStart(2, '0')}`
+  }
+  return s
+}
+
 /** Fetches live available slots for a Kiwmee branch slug and date (YYYY-MM-DD). */
 export async function fetchKiwmeeSlots(
   params: { baseUrl: string; slug: string; date: string; offeringId?: string },
@@ -201,7 +220,7 @@ export async function fetchKiwmeeSlots(
 ): Promise<{ ok: true; data: KiwmeeSlotsResponse } | { ok: false; error: string }> {
   const baseUrl = (params.baseUrl || '').replace(/\/+$/, '')
   const slug = (params.slug || '').trim()
-  const date = (params.date || '').trim()
+  const date = normalizeKiwmeeDate(params.date || '')
   if (!baseUrl || !slug || !date) {
     return { ok: false, error: 'ข้อมูลสำหรับเช็กคิวไม่ครบ (baseUrl, slug, date)' }
   }
@@ -224,12 +243,19 @@ export async function fetchKiwmeeSlots(
     })
     const body = await res.json().catch(() => null)
     if (!res.ok) {
+      const errMsg = typeof body?.error === 'string'
+        ? body.error
+        : body?.error?.message || `Kiwmee ตอบกลับสถานะ ${res.status}`
       return {
         ok: false,
-        error: body?.error || `Kiwmee ตอบกลับสถานะ ${res.status}`,
+        error: errMsg,
       }
     }
-    return { ok: true, data: body as KiwmeeSlotsResponse }
+    const payload = (body?.data && typeof body.data === 'object' ? body.data : body) as KiwmeeSlotsResponse
+    if (!payload?.shop?.slug || !Array.isArray(payload.slots)) {
+      return { ok: false, error: 'ข้อมูลเวลาว่างจาก Kiwmee ไม่สมบูรณ์' }
+    }
+    return { ok: true, data: payload }
   } catch (err: any) {
     return {
       ok: false,
