@@ -21,6 +21,7 @@ export interface HrWorkLocation {
   address?: string | null
   workStartTime?: string | null
   workEndTime?: string | null
+  workDays?: number[] | null
 }
 
 export interface HrCompanyContext {
@@ -29,12 +30,35 @@ export interface HrCompanyContext {
     name: string
     checkinLiffUrl?: string | null
   }
+  workSettings?: {
+    workStartTime?: string | null
+    workEndTime?: string | null
+    lateThresholdMinutes?: number | null
+    workDays?: number[] | null
+  } | null
   locations: HrWorkLocation[]
   leaveDefaults: {
     sickDays: number
     personalDays: number
     vacationDays: number
   }
+  leaveRules?: {
+    sickDocumentRequiredDays?: number
+    sickAdvanceDays?: number
+    personalAdvanceDays?: number
+    vacationAdvanceDays?: number
+    sickBackdateDays?: number
+    personalBackdateDays?: number
+    vacationBackdateDays?: number
+    dayOffEnabled?: boolean
+    monthlyDayOff?: number
+  } | null
+  upcomingHolidays?: Array<{ date: string; name: string }>
+  employeeGuides?: {
+    checkin?: string[]
+    leaveRequest?: string[]
+    correctionAndOt?: string[]
+  } | null
 }
 
 export interface HrAttendanceResponse {
@@ -285,28 +309,81 @@ export async function fetchHrLeaveQuota(
   }
 }
 
-/** Formats HR company info, locations, and leave defaults into AI prompt context. */
+const THAI_DAY_NAMES = ['อาทิตย์', 'จันทร์', 'อังคาร', 'พุธ', 'พฤหัสบดี', 'ศุกร์', 'เสาร์']
+
+function formatWorkDaysThai(days?: number[] | null): string {
+  if (!Array.isArray(days) || days.length === 0) return ''
+  return days
+    .map((d) => THAI_DAY_NAMES[d])
+    .filter(Boolean)
+    .join(', ')
+}
+
+/** Formats HR company info, locations, leave rules, holidays, and employee guides into AI prompt context. */
 export function formatHrBridgeContextForPrompt(ctx: HrCompanyContext | null): string {
   if (!ctx?.company) return ''
   const locs = (ctx.locations || []).slice(0, 15).map((l) => {
     const hrs = l.workStartTime && l.workEndTime ? ` (${l.workStartTime} - ${l.workEndTime})` : ''
-    return `  • ${l.name}${hrs}${l.address ? ` · ${l.address}` : ''}`
+    const days = formatWorkDaysThai(l.workDays)
+    const daysPart = days ? ` · วันทำงาน: ${days}` : ''
+    return `  • ${l.name}${hrs}${l.address ? ` · ${l.address}` : ''}${daysPart}`
   })
+
+  const ws = ctx.workSettings
+  const workSettingsLine = ws?.workStartTime && ws?.workEndTime
+    ? `- เวลาทำงานมาตรฐานของบริษัท: ${ws.workStartTime} - ${ws.workEndTime}${ws.lateThresholdMinutes != null ? ` (อนุโลมสายได้ ${ws.lateThresholdMinutes} นาที)` : ''}${formatWorkDaysThai(ws.workDays) ? ` · วันทำงาน: ${formatWorkDaysThai(ws.workDays)}` : ''}`
+    : ''
+
+  const lr = ctx.leaveRules
+  const leaveRuleParts: string[] = []
+  if (lr) {
+    if ((lr.sickDocumentRequiredDays ?? 0) > 0) {
+      leaveRuleParts.push(`ลาป่วยตั้งแต่ ${lr.sickDocumentRequiredDays} วันขึ้นไปต้องแนบใบรับรองแพทย์`)
+    }
+    if ((lr.sickAdvanceDays ?? 0) > 0) leaveRuleParts.push(`ลาป่วยแจ้งล่วงหน้าอย่างน้อย ${lr.sickAdvanceDays} วัน`)
+    if ((lr.personalAdvanceDays ?? 0) > 0) leaveRuleParts.push(`ลากิจแจ้งล่วงหน้าอย่างน้อย ${lr.personalAdvanceDays} วัน`)
+    if ((lr.vacationAdvanceDays ?? 0) > 0) leaveRuleParts.push(`ลาพักร้อนแจ้งล่วงหน้าอย่างน้อย ${lr.vacationAdvanceDays} วัน`)
+    if ((lr.sickBackdateDays ?? 0) > 0) leaveRuleParts.push(`ลาป่วยย้อนหลังได้ไม่เกิน ${lr.sickBackdateDays} วัน`)
+    if ((lr.personalBackdateDays ?? 0) > 0) leaveRuleParts.push(`ลากิจย้อนหลังได้ไม่เกิน ${lr.personalBackdateDays} วัน`)
+    if ((lr.vacationBackdateDays ?? 0) > 0) leaveRuleParts.push(`ลาพักร้อนย้อนหลังได้ไม่เกิน ${lr.vacationBackdateDays} วัน`)
+    if (lr.dayOffEnabled && (lr.monthlyDayOff ?? 0) > 0) {
+      leaveRuleParts.push(`วันหยุดประจำเดือน ${lr.monthlyDayOff} วัน/เดือน`)
+    }
+  }
+
+  const holidays = (ctx.upcomingHolidays || []).slice(0, 12).map((h) => `  • ${h.date}: ${h.name}`)
+
+  const guides = ctx.employeeGuides
+  const guideLines: string[] = []
+  if (guides?.checkin?.length) {
+    guideLines.push(`- วิธีลงเวลาเข้า-ออกงาน:\n${guides.checkin.map((s, i) => `  ${i + 1}. ${s}`).join('\n')}`)
+  }
+  if (guides?.leaveRequest?.length) {
+    guideLines.push(`- วิธียื่นใบลา (ลาป่วย / ลากิจ / ลาพักร้อน):\n${guides.leaveRequest.map((s, i) => `  ${i + 1}. ${s}`).join('\n')}`)
+  }
+  if (guides?.correctionAndOt?.length) {
+    guideLines.push(`- วิธีแจ้งลืมลงเวลา แก้ไขเวลา และขอทำ OT:\n${guides.correctionAndOt.map((s) => `  • ${s}`).join('\n')}`)
+  }
 
   return [
     `[EXTERNAL HR & ATTENDANCE SYSTEM — ระบบลงเวลาและ HR ของบริษัท "${ctx.company.name}"]`,
     ctx.company.checkinLiffUrl ? `- ลิงก์ลงเวลาเข้า-ออกงาน (LIFF): ${ctx.company.checkinLiffUrl}` : '',
+    workSettingsLine,
     locs.length > 0
       ? `- จุดลงเวลา/สถานที่ลงชื่อเข้างานที่เปิดใช้งาน:\n${locs.join('\n')}`
       : '- จุดลงเวลา/สถานที่ลงชื่อเข้างานที่เปิดใช้งาน: ยังไม่ได้ตั้งค่าจุดลงเวลาในระบบ HR',
     `- สิทธิ์วันลาเริ่มต้นของบริษัท: ลาป่วย ${ctx.leaveDefaults.sickDays} วัน/ปี · ลากิจ ${ctx.leaveDefaults.personalDays} วัน/ปี · ลาพักร้อน ${ctx.leaveDefaults.vacationDays} วัน/ปี`,
+    leaveRuleParts.length > 0 ? `- เงื่อนไขการลาของบริษัท: ${leaveRuleParts.join(' · ')}` : '',
+    holidays.length > 0 ? `- วันหยุดนักขัตฤกษ์ที่กำลังจะมาถึง:\n${holidays.join('\n')}` : '',
+    ...guideLines,
     '',
     'กติกาการตอบเรื่องลงเวลาและ HR (สำคัญมาก):',
-    '1. ถ้าพนักงานถามเรื่องสถานที่/จุดลงชื่อเข้างาน ที่อยู่ เวลาเข้า-ออกงานของบริษัท หรือสิทธิ์วันลาเริ่มต้นของบริษัท ให้ตอบตรงจากข้อมูลด้านบนนี้ได้ทันที ไม่ต้องค้นคลังความรู้และห้ามส่งต่อแอดมิน',
+    '1. ถ้าพนักงานถามเรื่องสถานที่/จุดลงชื่อเข้างาน ที่อยู่ เวลาเข้า-ออกงาน วันหยุดบริษัท สิทธิ์และเงื่อนไขการลา หรือขั้นตอนการลงเวลา/ลาป่วย/ลากิจ/ลาพักร้อน/แก้ไขเวลา/OT ให้ตอบตรงจากข้อมูลด้านบนนี้ได้ทันที ไม่ต้องค้นคลังความรู้และห้ามส่งต่อแอดมิน',
     '2. ถ้าพนักงานถามเวลาเข้างาน/ออกงานของตัวเอง (เช่น "วันนี้ฉันลงเวลาหรือยัง", "เมื่อวานเข้างานกี่โมง") ให้เรียกเครื่องมือ `check_hr_attendance`',
-    '3. ถ้าพนักงานถามวันลาคงเหลือของตัวเอง (เช่น "เหลือวันลาพักร้อนกี่วัน") ให้เรียกเครื่องมือ `check_hr_leave_quota`',
-    '4. ถ้าพนักงานอยากลงเวลาเข้า-ออกงาน หรือขอลิงก์ลงเวลา ให้เรียกเครื่องมือ `send_hr_checkin_link` เพื่อส่งการ์ดปุ่มกดลงเวลา',
+    '3. ถ้าพนักงานถามวันลาคงเหลือของตัวเอง (เช่น "เหลือวันลาพักร้อนกี่วัน", "วันลาเหลือเท่าไหร่") ให้เรียกเครื่องมือ `check_hr_leave_quota`',
+    '4. ถ้าพนักงานอยากลงเวลาเข้า-ออกงาน ยื่นใบลา หรือขอลิงก์ลงเวลา ให้เรียกเครื่องมือ `send_hr_checkin_link` เพื่อส่งการ์ดปุ่มกด',
     '5. ห้ามเดาเวลาเข้างานหรือวันลาคงเหลือของพนักงานเอง ให้ตอบเฉพาะข้อมูลจริงที่เครื่องมือส่งกลับมาเท่านั้น',
+    '6. รูปแบบการตอบข้อมูล HR ต้องอ่านง่ายเสมอ: ขึ้นหัวข้อสั้นๆ นำด้วยอีโมจิ 1 ตัว แล้วขึ้นบรรทัดใหม่ใส่รายละเอียดทีละข้อด้วย "• " หรือ "1. 2. 3." และเว้นบรรทัดว่างระหว่างแต่ละหัวข้อ ห้ามเขียนรายละเอียดหลายรายการติดกันเป็นก้อนเดียว',
   ].filter(Boolean).join('\n')
 }
 
