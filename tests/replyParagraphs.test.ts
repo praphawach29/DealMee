@@ -62,3 +62,20 @@ test('formatting twice changes nothing', () => {
   const once = addParagraphBreaks(RAW)
   assert.equal(addParagraphBreaks(once), once)
 })
+
+// QCut on LINE: one 280-character line with no break at all.
+const ONE_LINE = 'การยื่นลาป่วยสามารถทำผ่านระบบลงเวลาได้โดยกดเปิดลิงก์จากการ์ดปุ่มกดที่ส่งให้ในแชทนี้ค่ะ เมื่อเข้าระบบแล้วให้เลือกเมนูการลา ระบุประเภทเป็นลาป่วย พร้อมเลือกวันที่ต้องการลาได้ทันทีค่ะ ตอนนี้ส่งการ์ดทางเข้าระบบให้เรียบร้อยแล้วนะคะ'
+
+test('a long one-line reply is cut into sentences at the closing particles', () => {
+  assert.equal(addParagraphBreaks(ONE_LINE), [
+    'การยื่นลาป่วยสามารถทำผ่านระบบลงเวลาได้โดยกดเปิดลิงก์จากการ์ดปุ่มกดที่ส่งให้ในแชทนี้ค่ะ',
+    'เมื่อเข้าระบบแล้วให้เลือกเมนูการลา ระบุประเภทเป็นลาป่วย พร้อมเลือกวันที่ต้องการลาได้ทันทีค่ะ',
+    'ตอนนี้ส่งการ์ดทางเข้าระบบให้เรียบร้อยแล้วนะคะ',
+  ].join('\n\n'))
+})
+
+test('a short sentence stays with the next one, and a short reply is untouched', () => {
+  const text = 'ได้ค่ะ ลาป่วยต้องแนบใบรับรองแพทย์ถ้าลาเกิน 3 วันติดต่อกัน และแจ้งหัวหน้าก่อนเวลาเข้างานของวันนั้นทุกครั้งนะคะ'
+  assert.equal(addParagraphBreaks(text), text)
+  assert.equal(addParagraphBreaks('ได้ค่ะ ส่งให้แล้วนะคะ'), 'ได้ค่ะ ส่งให้แล้วนะคะ')
+})

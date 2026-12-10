@@ -2183,6 +2183,31 @@ function structureStepBlock(block: string): string {
 }
 
 /**
+ * Thai has no full stop, so a long reply written on one line (QCut on LINE, 11 Dec 2026: the
+ * sick-leave answer from the HR bridge) is one wall of text. Sentences end at a closing particle
+ * followed by a space, so cut there and put a blank line between them. A sentence under 20
+ * characters ("ได้ค่ะ") stays with the one after it.
+ */
+function splitSingleParagraph(text: string): string | null {
+  const body = text.trim()
+  if (body.length < 90 || body.includes('\n')) return null
+  const parts = body.split(/(?<=(?:นะคะ|นะครับ|ค่ะ|ค่า|คะ|ครับ|จ้า|จ้ะ))[ \t]+/u).filter(Boolean)
+  if (parts.length < 2) return null
+  const merged: string[] = []
+  let carry = ''
+  for (const part of parts) {
+    const piece = carry ? `${carry} ${part}` : part
+    if (piece.length < 20) carry = piece
+    else {
+      merged.push(piece)
+      carry = ''
+    }
+  }
+  if (carry) merged.length ? (merged[merged.length - 1] += ` ${carry}`) : merged.push(carry)
+  return merged.length < 2 ? null : merged.join('\n\n')
+}
+
+/**
  * A long reply with no blank line reaches LINE as one dense block (CheckMee, 11 Dec 2026).
  * When the model wrote only single line breaks, put a blank line between prose lines.
  * Lists and "label: value" summaries keep their tight spacing.
@@ -2190,6 +2215,8 @@ function structureStepBlock(block: string): string {
 export function addParagraphBreaks(text: string): string {
   const stepped = structureNumberedSteps(text)
   if (stepped !== text) return stepped
+  const sentences = splitSingleParagraph(text)
+  if (sentences) return sentences
   if (text.length < 140 || /\n[ \t]*\n/.test(text)) return text
   const lines = text.split('\n').map((l) => l.trim()).filter(Boolean)
   if (lines.length < 3) return text
