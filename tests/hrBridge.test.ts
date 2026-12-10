@@ -169,16 +169,26 @@ test('formatHrBridgeContextForPrompt, Flex card, and toolsOfferedForShop work as
   assert.ok(withHr.includes('send_hr_checkin_link'))
 })
 
-test('checkGrounding accepts location and work hours when HR bridge context is in evidence', () => {
+test('checkGrounding accepts location, work hours, and leave rules when HR bridge context is in evidence', () => {
   const hrContext = formatHrBridgeContextForPrompt({
     company: { id: 'c1', name: 'บริษัท ตัวอย่าง จำกัด', checkinLiffUrl: 'https://liff.line.me/999' },
+    workSettings: { workStartTime: '08:30', workEndTime: '17:30', lateThresholdMinutes: 15, workDays: [1, 2, 3, 4, 5] },
     locations: [{ id: 'l1', name: 'สำนักงานใหญ่', address: 'กรุงเทพฯ', workStartTime: '08:30', workEndTime: '17:30' }],
     leaveDefaults: { sickDays: 30, personalDays: 10, vacationDays: 15 },
+    leaveRules: { sickDocumentRequiredDays: 3, vacationAdvanceDays: 3, dayOffEnabled: true, monthlyDayOff: 4 },
+    upcomingHolidays: [{ date: '2026-12-31', name: 'วันสิ้นปี' }],
+    employeeGuides: {
+      leaveRequest: ['เปิดเมนู ขอลางาน', 'เลือกประเภทลาป่วยแล้วกดส่งคำขอ'],
+    },
   })
 
+  assert.match(hrContext, /แนบใบรับรองแพทย์/)
+  assert.match(hrContext, /วันสิ้นปี/)
+  assert.match(hrContext, /วิธียื่นใบลา/)
+
   const verdict = checkGrounding({
-    draft: 'สถานที่ลงชื่อเข้างานคือ สำนักงานใหญ่ เวลาทำงาน 08:30 - 17:30 ค่ะ',
-    customerMessage: 'สอบถามสถานที่ลงชื่อเข้างานครับ',
+    draft: '📍 สถานที่ลงชื่อเข้างาน\n• สำนักงานใหญ่\n• เวลาทำงาน 08:30 - 17:30 น.\n\n📌 เงื่อนไขลาป่วย\n• ลาป่วยตั้งแต่ 3 วันขึ้นไปต้องแนบใบรับรองแพทย์ค่ะ',
+    customerMessage: 'สอบถามสถานที่ลงชื่อเข้างานและวิธีลาป่วยครับ',
     language: 'th',
     chunks: [],
     evidenceTexts: [hrContext],
