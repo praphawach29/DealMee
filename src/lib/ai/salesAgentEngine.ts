@@ -2129,7 +2129,7 @@ function salvageTruncatedText(text: string): string {
  * Bullets survive: the italic rule needs a non-space straight after the
  * asterisk, which "* รายการ" doesn't have.
  */
-function toPlainText(text: string): string {
+function stripMarkdown(text: string): string {
   return text
     // An internal tag the model wrote in the wrong shape ([[tool:check_order_status]] instead of
     // [[stage:...]]) is never for the customer. 8 Dec 2026 scenario test: one reached the reply.
@@ -2139,6 +2139,59 @@ function toPlainText(text: string): string {
     .replace(/__([\s\S]+?)__/g, '$1')
     .replace(/`([^`\n]+)`/g, '$1')
     .replace(/^#{1,6}[ \t]+/gm, '')
+}
+
+const NUMBERED_ITEM = /^(\d+[.)])\s*(.+)$/u
+
+/**
+ * Numbered steps arrive as "1. บันทึก OT: กดเมนู..." with single line breaks (CheckMee on LINE,
+ * 11 Dec 2026). Give each step a heading line, its detail underneath, and a blank line between
+ * steps and around the intro and closing lines. Only runs when the model wrote no blank line.
+ */
+function structureNumberedSteps(text: string): string {
+  if (/\n[ \t]*\n/.test(text)) return text
+  const lines = text.split('\n').map((l) => l.trim()).filter(Boolean)
+  const steps = lines.filter((l) => NUMBERED_ITEM.test(l))
+  if (steps.length < 2) return text
+  const out: string[] = []
+  lines.forEach((line, i) => {
+    const m = NUMBERED_ITEM.exec(line)
+    if (m) {
+      const colon = m[2].search(/[:：]/)
+      const heading = colon > 0 && colon <= 40 ? `${m[1]} ${m[2].slice(0, colon).trim()}` : line
+      const detail = colon > 0 && colon <= 40 ? m[2].slice(colon + 1).trim() : ''
+      if (out.length) out.push('')
+      out.push(heading)
+      if (detail) out.push(detail)
+      return
+    }
+    const afterSteps = i > lines.findIndex((l) => NUMBERED_ITEM.test(l))
+    const closing = i === lines.length - 1 && /ไหม|หรือเปล่า|\?|ให้ช่วย|แจ้ง/.test(line)
+    if (out.length && (!afterSteps || closing)) out.push('')
+    out.push(line)
+  })
+  return out.join('\n')
+}
+
+/**
+ * A long reply with no blank line reaches LINE as one dense block (CheckMee, 11 Dec 2026).
+ * When the model wrote only single line breaks, put a blank line between prose lines.
+ * Lists and "label: value" summaries keep their tight spacing.
+ */
+export function addParagraphBreaks(text: string): string {
+  const stepped = structureNumberedSteps(text)
+  if (stepped !== text) return stepped
+  if (text.length < 140 || /\n[ \t]*\n/.test(text)) return text
+  const lines = text.split('\n').map((l) => l.trim()).filter(Boolean)
+  if (lines.length < 3) return text
+  const listLike = /^(?:[-•·*▪️✅☑️]|\d+[.)]|[^\s:：]{1,20}[:：])/u
+  const prose = lines.filter((l) => !listLike.test(l)).length
+  if (prose < lines.length * 0.6) return text
+  return lines.join('\n\n')
+}
+
+function toPlainText(text: string): string {
+  return addParagraphBreaks(stripMarkdown(text))
 }
 
 async function correctGroundingReply(
