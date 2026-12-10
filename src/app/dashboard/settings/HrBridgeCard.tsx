@@ -79,11 +79,15 @@ export default function HrBridgeCard({
               <h3 className="text-xs sm:text-sm font-bold text-on-surface">
                 ระบบลงเวลาเข้างาน / HR ภายนอก (AI HR Bridge)
               </h3>
-              {enabled && (
+              {enabled ? (
                 <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/10 text-emerald-700">
                   เปิดใช้งานอยู่{companyName ? ` · ${companyName}` : ''}
                 </span>
-              )}
+              ) : bridgeUrl.trim() ? (
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-500/10 text-amber-700">
+                  ยังไม่เปิดใช้งาน (ติ๊กเปิดใช้งานแล้วกดบันทึก)
+                </span>
+              ) : null}
             </div>
             <p className="text-[11px] text-on-surface-variant leading-relaxed mt-0.5">
               ให้บอท AI ดึงข้อมูลจุดลงเวลา กติกาวันลา และเช็กเวลาเข้างาน/วันลาคงเหลือรายบุคคลตาม LINE User ID แบบเรียลไทม์ โดยไม่เก็บข้อมูล HR ไว้ใน DealMee

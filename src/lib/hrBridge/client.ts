@@ -170,9 +170,15 @@ export async function fetchHrBridgeContext(
       signal: controller.signal,
       cache: 'no-store',
     })
-    if (!res.ok) return null
+    if (!res.ok) {
+      console.warn(`[HrBridge] context fetch failed (${res.status}) for company ${parsed.companyId}`)
+      return null
+    }
     const data = (await res.json()) as HrCompanyContext
-    if (!data?.company?.id) return null
+    if (!data?.company?.id) {
+      console.warn(`[HrBridge] context response missing company.id for company ${parsed.companyId}`)
+      return null
+    }
 
     if (contextCache.size >= MAX_CACHE_ENTRIES) {
       const oldestKey = contextCache.keys().next().value
@@ -180,7 +186,8 @@ export async function fetchHrBridgeContext(
     }
     contextCache.set(cacheKey, { data, expiresAt: Date.now() + CONTEXT_CACHE_TTL_MS })
     return data
-  } catch {
+  } catch (err: any) {
+    console.warn(`[HrBridge] context fetch error for company ${parsed.companyId}:`, err?.message || err)
     return null
   } finally {
     clearTimeout(timer)
@@ -289,14 +296,17 @@ export function formatHrBridgeContextForPrompt(ctx: HrCompanyContext | null): st
   return [
     `[EXTERNAL HR & ATTENDANCE SYSTEM — ระบบลงเวลาและ HR ของบริษัท "${ctx.company.name}"]`,
     ctx.company.checkinLiffUrl ? `- ลิงก์ลงเวลาเข้า-ออกงาน (LIFF): ${ctx.company.checkinLiffUrl}` : '',
-    locs.length > 0 ? `- จุดลงเวลา/สาขาที่เปิดใช้งาน:\n${locs.join('\n')}` : '',
+    locs.length > 0
+      ? `- จุดลงเวลา/สถานที่ลงชื่อเข้างานที่เปิดใช้งาน:\n${locs.join('\n')}`
+      : '- จุดลงเวลา/สถานที่ลงชื่อเข้างานที่เปิดใช้งาน: ยังไม่ได้ตั้งค่าจุดลงเวลาในระบบ HR',
     `- สิทธิ์วันลาเริ่มต้นของบริษัท: ลาป่วย ${ctx.leaveDefaults.sickDays} วัน/ปี · ลากิจ ${ctx.leaveDefaults.personalDays} วัน/ปี · ลาพักร้อน ${ctx.leaveDefaults.vacationDays} วัน/ปี`,
     '',
     'กติกาการตอบเรื่องลงเวลาและ HR (สำคัญมาก):',
-    '1. ถ้าพนักงานถามเวลาเข้างาน/ออกงานของตัวเอง (เช่น "วันนี้ฉันลงเวลาหรือยัง", "เมื่อวานเข้างานกี่โมง") ให้เรียกเครื่องมือ `check_hr_attendance`',
-    '2. ถ้าพนักงานถามวันลาคงเหลือของตัวเอง (เช่น "เหลือวันลาพักร้อนกี่วัน") ให้เรียกเครื่องมือ `check_hr_leave_quota`',
-    '3. ถ้าพนักงานอยากลงเวลาเข้า-ออกงาน หรือขอลิงก์ลงเวลา ให้เรียกเครื่องมือ `send_hr_checkin_link` เพื่อส่งการ์ดปุ่มกดลงเวลา',
-    '4. ห้ามเดาเวลาเข้างานหรือวันลาคงเหลือของพนักงานเอง ให้ตอบเฉพาะข้อมูลจริงที่เครื่องมือส่งกลับมาเท่านั้น',
+    '1. ถ้าพนักงานถามเรื่องสถานที่/จุดลงชื่อเข้างาน ที่อยู่ เวลาเข้า-ออกงานของบริษัท หรือสิทธิ์วันลาเริ่มต้นของบริษัท ให้ตอบตรงจากข้อมูลด้านบนนี้ได้ทันที ไม่ต้องค้นคลังความรู้และห้ามส่งต่อแอดมิน',
+    '2. ถ้าพนักงานถามเวลาเข้างาน/ออกงานของตัวเอง (เช่น "วันนี้ฉันลงเวลาหรือยัง", "เมื่อวานเข้างานกี่โมง") ให้เรียกเครื่องมือ `check_hr_attendance`',
+    '3. ถ้าพนักงานถามวันลาคงเหลือของตัวเอง (เช่น "เหลือวันลาพักร้อนกี่วัน") ให้เรียกเครื่องมือ `check_hr_leave_quota`',
+    '4. ถ้าพนักงานอยากลงเวลาเข้า-ออกงาน หรือขอลิงก์ลงเวลา ให้เรียกเครื่องมือ `send_hr_checkin_link` เพื่อส่งการ์ดปุ่มกดลงเวลา',
+    '5. ห้ามเดาเวลาเข้างานหรือวันลาคงเหลือของพนักงานเอง ให้ตอบเฉพาะข้อมูลจริงที่เครื่องมือส่งกลับมาเท่านั้น',
   ].filter(Boolean).join('\n')
 }
 

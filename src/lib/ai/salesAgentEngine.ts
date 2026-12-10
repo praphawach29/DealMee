@@ -1752,7 +1752,7 @@ ${historyContext}`
       groundingCatalog: catalogProducts
         .filter(({ name, price }) => typeof name === 'string' && price != null && Number.isFinite(Number(price)))
         .map(({ id, name, price }) => ({ id, name, price: Number(price) })),
-      groundingHoursText: hoursContext,
+      groundingHoursText: [hoursContext, externalIntegrationsContext].filter(Boolean).join('\n\n'),
       groundingRecentCustomerText: recentCustomerMessages.slice(-6).join('\n'),
       groundingTexts: [
         productsContext,
@@ -1765,6 +1765,7 @@ ${historyContext}`
         knowledgeContext,
         shopSkillsEvidence,
         memoryEvidence,
+        externalIntegrationsContext,
       ].filter((part) => part.trim()),
     },
   }
