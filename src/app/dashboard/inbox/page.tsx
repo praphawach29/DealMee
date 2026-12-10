@@ -3,6 +3,7 @@ import { redirect } from 'next/navigation'
 import InboxView, { type BotMuted, ChatMessage } from './InboxView'
 import { botMayReplyNow, describeBusinessHours, readBusinessHours } from '@/lib/shop/businessHours'
 
+import { missingTicketTable } from '@/lib/inbox/adminPause'
 import { getOrCreateShopForUser } from '@/lib/shopHelper'
 
 export default async function InboxPage() {
@@ -26,6 +27,15 @@ export default async function InboxPage() {
     .select('*')
     .eq('shop_id', shop.id)
     .order('last_message_at', { ascending: false })
+
+  // Fetch the latest case per visible conversation, including closed cases. This is read-only:
+  // list rendering and periodic refresh must never acknowledge a ticket for SLA purposes.
+  const { data: caseRows, error: caseError } = await supabase.from('conversations')
+    .select('id, helpdesk_tickets(id, status, priority, tags, summary, opened_at, read_at, assignee_id, closed_at)')
+    .eq('shop_id', shop.id)
+    .order('opened_at', { referencedTable: 'helpdesk_tickets', ascending: false })
+    .limit(1, { referencedTable: 'helpdesk_tickets' })
+  const tickets = Object.fromEntries((caseRows || []).map(row => [row.id, row.helpdesk_tickets[0]]).filter(([, ticket]) => !!ticket))
 
   // Fetch messages for all conversations
   const convIds = (conversations || []).map(c => c.id)
@@ -63,7 +73,10 @@ export default async function InboxPage() {
 
   return (
     <div className="px-4 sm:px-6 md:px-8 py-4 sm:py-6 max-w-[1440px] mx-auto w-full">
-      <InboxView conversations={conversations || []} messagesMap={messagesMap} botMuted={botMuted} />
+      {caseError && !missingTicketTable(caseError) && !(caseError.code === 'PGRST200' && shop.features?.helpdesk_tickets !== true) && (
+        <p role="alert">โหลดข้อมูลเคสไม่สำเร็จ กรุณาลองอีกครั้ง</p>
+      )}
+      <InboxView tickets={tickets} currentUserId={user.id} conversations={conversations || []} messagesMap={messagesMap} botMuted={botMuted} />
     </div>
   )
 }

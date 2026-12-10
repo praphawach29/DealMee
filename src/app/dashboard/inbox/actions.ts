@@ -4,7 +4,43 @@ import { createClient } from '@/utils/supabase/server'
 import { revalidatePath } from 'next/cache'
 import { synthesizeFaqFromConversation } from '@/lib/ai/faqSynthesis'
 import { SupportedPlatform, AiMode, normalizePlatform } from '@/types/omnichannel'
-import { adminPausePayload } from '@/lib/inbox/adminPause'
+import { activeTicket, adminPausePayload } from '@/lib/inbox/adminPause'
+
+type TicketAction = 'read' | 'claim' | 'close'
+type ActionResult = { success: true; error?: undefined } | { error: string; success?: undefined }
+
+async function applyTicketAction(db: Awaited<ReturnType<typeof createClient>>, shopId: string, conversationId: string, action: TicketAction): Promise<ActionResult> {
+  const { error } = await db.rpc('helpdesk_action', {
+    p_shop_id: shopId, p_conversation_id: conversationId, p_action: action,
+  })
+  if (error) return { error: error.code === 'P0002' ? 'เคสนี้ถูกปิดหรือมีแอดมินรับเรื่องแล้ว กรุณาโหลดใหม่' : 'อัปเดตเคสไม่สำเร็จ' }
+  return { success: true }
+}
+
+export async function ticketAction(conversationId: string, action: TicketAction): Promise<ActionResult> {
+  if (!['read', 'claim', 'close'].includes(action)) return { error: 'ไม่รู้จักคำสั่งนี้' }
+  const db = await createClient()
+  const { data: { user } } = await db.auth.getUser()
+  if (!user) return { error: 'กรุณาเข้าสู่ระบบอีกครั้ง' }
+  const { data: profile } = await db.from('users').select('workspace_id').eq('id', user.id).single()
+  if (!profile?.workspace_id) return { error: 'ไม่พบข้อมูลร้านค้า' }
+  const result = await applyTicketAction(db, profile.workspace_id, conversationId, action)
+  if (result.success) revalidatePath('/dashboard/inbox')
+  return result
+}
+
+// The DB owns the indefinite pause on a ticket. Do not replace it with an hour.
+async function takeOver(db: Awaited<ReturnType<typeof createClient>>, shopId: string, conversationId: string): Promise<ActionResult> {
+  try {
+    if (await activeTicket(db, conversationId)) return await applyTicketAction(db, shopId, conversationId, 'claim')
+    const { data, error } = await db.from('conversations').update(adminPausePayload())
+      .eq('shop_id', shopId).eq('id', conversationId).select('id').single()
+    if (!data || error) return { error: 'รับช่วงสนทนาไม่สำเร็จ กรุณาโหลดใหม่' }
+    return { success: true }
+  } catch {
+    return { error: 'ตรวจสอบสถานะเคสไม่สำเร็จ' }
+  }
+}
 
 export async function sendMessage(conversationId: string, messageText: string) {
   const supabase = await createClient()
@@ -40,6 +76,9 @@ export async function sendMessage(conversationId: string, messageText: string) {
   if (convError || !conv) {
     return { error: 'ไม่พบข้อมูลการสนทนานี้' }
   }
+
+  const takeover = await takeOver(supabase, profile.workspace_id, conversationId)
+  if (takeover.error) return takeover
 
   const normalizedPlat = normalizePlatform(conv.platform)
 
@@ -106,6 +145,7 @@ export async function sendMessage(conversationId: string, messageText: string) {
       }
     }
 
+    if (!fbToken) return { error: 'ยังไม่ได้เชื่อมต่อ Facebook Messenger' }
     if (fbToken) {
       const { sendFacebookMessage } = await import('@/lib/facebook/messengerHelper')
       const fbRes = await sendFacebookMessage(conv.user_id, trimmedText, fbToken)
@@ -138,9 +178,8 @@ export async function sendMessage(conversationId: string, messageText: string) {
     .update({
       last_message: trimmedText,
       last_message_at: new Date().toISOString(),
-      ...adminPausePayload(), // Auto switch to Human when admin replies
     })
-    .eq('id', conversationId)
+    .eq('id', conversationId).eq('shop_id', profile.workspace_id)
 
   // Not fatal — the message is sent and saved — but the bot would keep answering over
   // the admin, so it has to be visible rather than swallowed.
@@ -158,7 +197,7 @@ export async function sendMessage(conversationId: string, messageText: string) {
   return { success: true }
 }
 
-export async function toggleHandoffStatus(conversationId: string, newStatus: 'ai' | 'human' | 'closed') {
+export async function toggleHandoffStatus(conversationId: string, newStatus: 'ai' | 'human' | 'closed'): Promise<ActionResult> {
   const supabase = await createClient()
 
   const { data: { user }, error: userError } = await supabase.auth.getUser()
@@ -176,24 +215,30 @@ export async function toggleHandoffStatus(conversationId: string, newStatus: 'ai
     return { error: 'ไม่พบข้อมูลร้านค้า' }
   }
 
+  if (newStatus === 'human') {
+    const result = await takeOver(supabase, profile.workspace_id, conversationId)
+    if (result.success) revalidatePath('/dashboard/inbox')
+    return result
+  }
+
   const { error } = await supabase
     .from('conversations')
     .update({
-      ...(newStatus === 'human' ? adminPausePayload() : { status: newStatus, ai_mode: 'auto' as AiMode, paused_until: null }),
+      status: newStatus, ai_mode: 'auto', paused_until: null,
       updated_at: new Date().toISOString(),
     })
     .eq('id', conversationId)
     .eq('shop_id', profile.workspace_id)
 
   if (error) {
-    return { error: `เปลี่ยนสถานะไม่สำเร็จ: ${error.message}` }
+    return { error: error.code === '23514' ? 'กรุณาปิดเคสก่อนเปิดให้ AI ตอบกลับ' : `เปลี่ยนสถานะไม่สำเร็จ: ${error.message}` }
   }
 
   revalidatePath('/dashboard/inbox')
   return { success: true }
 }
 
-export async function toggleAiMode(conversationId: string, newMode: AiMode) {
+export async function toggleAiMode(conversationId: string, newMode: AiMode): Promise<ActionResult> {
   const supabase = await createClient()
 
   const { data: { user }, error: userError } = await supabase.auth.getUser()
@@ -211,19 +256,23 @@ export async function toggleAiMode(conversationId: string, newMode: AiMode) {
     return { error: 'ไม่พบข้อมูลร้านค้า' }
   }
 
+  if (newMode === 'manual') {
+    const result = await takeOver(supabase, profile.workspace_id, conversationId)
+    if (result.success) revalidatePath('/dashboard/inbox')
+    return result
+  }
+
   const { error } = await supabase
     .from('conversations')
     .update({
-      ...(newMode === 'manual'
-        ? adminPausePayload()
-        : { ai_mode: newMode, status: 'ai' as const, paused_until: null }),
+      ai_mode: newMode, status: 'ai', paused_until: null,
       updated_at: new Date().toISOString(),
     })
     .eq('id', conversationId)
     .eq('shop_id', profile.workspace_id)
 
   if (error) {
-    return { error: `เปลี่ยนโหมด AI ไม่สำเร็จ: ${error.message}` }
+    return { error: error.code === '23514' ? 'กรุณาปิดเคสก่อนเปิดให้ AI ตอบกลับ' : `เปลี่ยนโหมด AI ไม่สำเร็จ: ${error.message}` }
   }
 
   revalidatePath('/dashboard/inbox')

@@ -2,7 +2,7 @@
 
 import { useState, useEffect, useRef } from 'react'
 import { useRouter } from 'next/navigation'
-import { sendMessage, toggleHandoffStatus, toggleAiMode, createMockConversation, generateAiSuggestion } from './actions'
+import { ticketAction, sendMessage, toggleHandoffStatus, toggleAiMode, createMockConversation, generateAiSuggestion } from './actions'
 import { getSalesStageMeta, type SalesStage } from '@/lib/ai/salesWorkflow'
 import {
   SupportedPlatform,
@@ -22,7 +22,13 @@ export type ChatMessage = ChatMessageOmnichannel
 /** Why the bot is not answering anyone in this shop right now (null = it is working) */
 export type BotMuted = { reason: 'auto_reply_off' | 'business_hours'; detail: string } | null
 
+type TicketStatus = 'open' | 'in_progress' | 'closed'
+type Ticket = { id: string; status: TicketStatus; priority: string; tags: string[]; summary: string;
+  opened_at: string; read_at: string | null; assignee_id: string | null; closed_at: string | null }
+const ticketLabel = { open: 'รอรับเรื่อง', in_progress: 'กำลังดูแล', closed: 'ปิดแล้ว' }
 interface InboxViewProps {
+  tickets: Record<string, Ticket>
+  currentUserId: string
   conversations: Conversation[]
   messagesMap: Record<string, ChatMessage[]>
   botMuted?: BotMuted
@@ -75,11 +81,12 @@ function CustomerAvatar({
   )
 }
 
-export default function InboxView({ conversations, messagesMap, botMuted = null }: InboxViewProps) {
+export default function InboxView({ conversations, messagesMap, botMuted = null, tickets, currentUserId }: InboxViewProps) {
   const router = useRouter()
-  const [selectedConvId, setSelectedConvId] = useState<string | null>(
-    conversations.length > 0 ? conversations[0].id : null
-  )
+  const [selectedConvId, setSelectedConvId] = useState<string | null>(null)
+  const [caseFilter, setCaseFilter] = useState<TicketStatus | ''>('')
+  const ticket = selectedConvId ? tickets[selectedConvId] : null
+  const caseActive = !!ticket && ticket.status !== 'closed'
   const [inputText, setInputText] = useState('')
   const [loading, setLoading] = useState(false)
   const [suggestLoading, setSuggestLoading] = useState(false)
@@ -122,8 +129,27 @@ export default function InboxView({ conversations, messagesMap, botMuted = null 
     const matchesFilter = filterStatus === 'all' || c.status === filterStatus
     const convPlat = normalizePlatform(c.platform)
     const matchesPlatform = filterPlatform === 'all' || convPlat === filterPlatform
-    return matchesSearch && matchesFilter && matchesPlatform
+    return matchesSearch && matchesFilter && matchesPlatform && (!caseFilter || tickets[c.id]?.status === caseFilter)
   })
+
+  async function openChat(id: string) {
+    setSelectedConvId(id)
+    const item = tickets[id]
+    if (item && item.status !== 'closed' && !item.read_at) {
+      const result = await ticketAction(id, 'read')
+      if (result.error) alert(result.error)
+    }
+  }
+
+  async function updateCase(action: 'close' | 'claim') {
+    if (!selectedConvId || loading) return
+    setLoading(true)
+    try {
+      const result = await ticketAction(selectedConvId, action)
+      if (result.error) alert(result.error)
+      router.refresh()
+    } finally { setLoading(false) }
+  }
 
   async function handleSend(e?: React.FormEvent, customText?: string) {
     if (e) e.preventDefault()
@@ -336,6 +362,12 @@ export default function InboxView({ conversations, messagesMap, botMuted = null 
             )}
           </div>
 
+          <label className="flex gap-2 items-center text-xs">สถานะเคส
+            <select value={caseFilter} onChange={e => setCaseFilter(e.target.value as TicketStatus | '')} className="border rounded px-2 py-1">
+              <option value="">ทุกการสนทนา</option>
+              {Object.entries(ticketLabel).map(([key,label]) => <option key={key} value={key}>{label}</option>)}
+            </select>
+          </label>
           {/* AI / Human Filter Pills */}
           <div className="flex gap-1 overflow-x-auto pb-0.5">
             <button
@@ -383,7 +415,9 @@ export default function InboxView({ conversations, messagesMap, botMuted = null 
               return (
                 <div
                   key={conv.id}
-                  onClick={() => setSelectedConvId(conv.id)}
+                  role="button" tabIndex={0}
+                  onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); void openChat(conv.id) } }}
+                  onClick={() => void openChat(conv.id)}
                   className={`p-3 sm:p-3.5 cursor-pointer transition-all flex items-start gap-3 relative ${
                     isSelected
                       ? 'bg-surface-container-high border-l-4 border-l-electric-blue'
@@ -413,6 +447,9 @@ export default function InboxView({ conversations, messagesMap, botMuted = null 
                       </span>
                     </div>
 
+                    {tickets[conv.id] && <p className="text-xs text-electric-blue">
+                      เคส: {ticketLabel[tickets[conv.id].status]} {!tickets[conv.id].read_at && '· ยังไม่อ่าน'} {tickets[conv.id].priority === 'urgent' && '· ด่วน'}
+                    </p>}
                     <p className="text-[11px] sm:text-xs text-on-surface-variant truncate font-body-sm mb-1.5">
                       {conv.last_message && conv.last_message.startsWith('[Tool:') ? 'แอดมิน/บอทอยู่ระหว่างช่วยเหลือลูกค้า' : (conv.last_message || 'ยังไม่มีข้อความ')}
                     </p>
@@ -535,7 +572,7 @@ export default function InboxView({ conversations, messagesMap, botMuted = null 
                     <div className="hidden sm:flex items-center bg-surface-container p-0.5 rounded-xl border border-outline-variant/40 text-xs">
                       <button
                         onClick={() => handleToggleAiMode('auto')}
-                        disabled={loading}
+                        disabled={loading || caseActive}
                         className={`px-2 py-1 rounded-lg font-bold text-[10px] sm:text-[11px] transition-all cursor-pointer ${
                           activeAiMode === 'auto'
                             ? 'bg-electric-blue text-white shadow-xs'
@@ -547,7 +584,7 @@ export default function InboxView({ conversations, messagesMap, botMuted = null 
                       </button>
                       <button
                         onClick={() => handleToggleAiMode('copilot')}
-                        disabled={loading}
+                        disabled={loading || caseActive}
                         className={`px-2 py-1 rounded-lg font-bold text-[10px] sm:text-[11px] transition-all cursor-pointer ${
                           activeAiMode === 'copilot'
                             ? 'bg-amber-500 text-white shadow-xs'
@@ -584,7 +621,7 @@ export default function InboxView({ conversations, messagesMap, botMuted = null 
                       ) : (
                         <button
                           onClick={() => handleToggleStatus('ai')}
-                          disabled={loading}
+                          disabled={loading || caseActive}
                           className="bg-electric-blue text-white text-[10px] font-bold px-2 py-1.5 rounded-lg"
                         >
                           ให้ AI
@@ -610,8 +647,19 @@ export default function InboxView({ conversations, messagesMap, botMuted = null 
             })()}
           </div>
 
+          {ticket && <section aria-label="รายละเอียดเคส" className="border-b px-4 py-2 text-xs space-y-1 max-h-48 overflow-auto">
+            <strong>เคส: {ticketLabel[ticket.status]} · {ticket.priority === 'urgent' ? 'ด่วน' : 'ปกติ'}</strong>
+            <span> · {ticket.assignee_id === currentUserId ? 'คุณรับเรื่องแล้ว' : ticket.assignee_id ? 'แอดมินรับเรื่องแล้ว' : 'ยังไม่มีผู้รับเรื่อง'}</span>
+            <p className="whitespace-pre-line break-words">{ticket.summary}</p>
+            {ticket.tags.length > 0 && <p>{ticket.tags.map(t => `#${t}`).join(' ')}</p>}
+            {caseActive && <div className="flex items-center gap-3 flex-wrap">
+              <span>บอทหยุดตอบจนกว่าจะปิดเคส</span>
+              {!ticket.assignee_id && <button disabled={loading} onClick={() => updateCase('claim')} className="underline">รับเรื่อง</button>}
+              <button disabled={loading} onClick={() => updateCase('close')} className="underline">ปิดเคสและคืนให้ AI</button>
+            </div>}
+          </section>}
           {/* Pause Status Alert Banner */}
-          {activeConv.status === 'human' && (() => {
+          {!caseActive && activeConv.status === 'human' && (() => {
             const resumeAt = resumeTimeText(activeConv.paused_until)
             return (
             <div className="bg-amber-500/10 border-b border-amber-500/20 px-3.5 sm:px-4 py-2 flex items-center justify-between text-xs text-amber-700 dark:text-amber-300 shrink-0">

@@ -1577,7 +1577,17 @@ ${historyContext}`
   const language = detectCustomerLanguage(userQuery, recentCustomerMessages)
 
   const baseExecutor = toolExecutor || realExecuteTool
-  const executor = guardQaOnlyExecutor(qaOnly, shadowReplay ? createShadowExecutor(baseExecutor) : baseExecutor)
+  const guardedExecutor = guardQaOnlyExecutor(qaOnly, shadowReplay ? createShadowExecutor(baseExecutor) : baseExecutor)
+  // A model-initiated handoff and the engine's fallback must carry the same
+  // priority and case context; otherwise an urgent ticket can miss its SLA.
+  const executor: ToolExecutor = (tool, args, ctx) => {
+    if (tool !== 'request_human_agent' || shop.features?.helpdesk_tickets !== true) return guardedExecutor(tool, args, ctx)
+    return guardedExecutor(tool, { ...args,
+      urgency: frustration.level === 3 ? 'urgent' : args.urgency,
+      case_summary: args.case_summary || buildHandoverSummary({level: frustration.level, message: userQuery,
+        recentCustomerMessages, customerName: args.customer_name, phone: args.phone}),
+    }, ctx)
+  }
   const toolCtx: ToolExecutionContext = {
     shopId: shop.id,
     catalogEmpty,
@@ -2151,6 +2161,7 @@ async function applyGrounding(state: PlanningState, finalText: string): Promise<
         urgency: 'normal',
       }, state.toolCtx)
       state.toolCallsExecuted.push({ name: 'request_human_agent', args: { reason: 'promised_follow_up' } })
+      handedOff = true
     } catch (err) {
       console.error('[handoff] promised follow-up handoff failed:', err instanceof Error ? err.message : err)
     }

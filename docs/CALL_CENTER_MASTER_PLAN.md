@@ -29,13 +29,22 @@
 
 ---
 
-## ⏳ เฟสที่ 2: Helpdesk & Ticket Management System (ระบบจัดการหลังบ้านทีมคอลเซ็นเตอร์)
+## ✅ เฟสที่ 2: Helpdesk & Ticket Management System (ระบบจัดการหลังบ้านทีมคอลเซ็นเตอร์)
 
-> **สถานะ: ⏳ ยังไม่เริ่ม** — จะทำต่อจากเฟส 1
+> **สถานะ: ✅ สมบูรณ์และถูก merge เข้า main แล้ว** (10 Dec 2026 — เปิดใช้งานต่อร้านผ่านสวิตช์ `features.helpdesk_tickets` ในหน้า Modules หลังรัน migration)
 
-- **Ticket Lifecycle & Auto-tagging:** แปลงการส่งต่อเป็น Ticket จัดสถานะ `#ตามพัสดุ`, `#สินค้ามีปัญหา`, `#ขอคืนเงิน`
-- **Admin Takeover & Auto-Resume:** แอดมินพิมพ์คุย → บอท Mute อัตโนมัติ (มีพื้นฐานแล้วใน `adminPause.ts`), คืนงานให้บอทเมื่อปิดเคส
-- **SLA & Escalation Alert:** แจ้งเตือน LINE/Telegram หากเคสด่วนยังไม่มีคนเปิดอ่านใน 15 นาที
+### 2.1 Ticket Lifecycle & Auto-tagging — ✅ เสร็จ
+- **ฐานข้อมูล & RLS** (`supabase/migrations/20261210000000_helpdesk_tickets.sql`): ตาราง `helpdesk_tickets` จำกัด 1 เคสที่ยังไม่ปิดต่อ 1 ห้องแชท (unique partial index), composite FK ป้องกันข้ามร้าน, RLS ให้แต่ละร้านอ่านได้เฉพาะเคสของตัวเอง
+- **Auto-tagging & Atomic Open** (`src/lib/inbox/helpdeskHandoff.ts`, RPC `helpdesk_open`): แปลงการส่งต่อจาก `request_human_agent` และคำสั่ง `/admin` (LINE + Messenger) เป็น Ticket พร้อมแท็กอัตโนมัติ `#ตามพัสดุ`, `#สินค้ามีปัญหา`, `#ขอคืนเงิน`, สรุปเคส 4 บรรทัด, ระดับความด่วน (`urgent`/`normal`) และหยุดบอทแบบ atomic ก่อนส่งแจ้งเตือน
+
+### 2.2 Admin Takeover & Auto-Resume — ✅ เสร็จ
+- **Inbox UI & Actions** (`src/app/dashboard/inbox/InboxView.tsx`, `actions.ts`, `page.tsx`, RPC `helpdesk_action`): กรองเคสตามสถานะ (`รอรับเรื่อง`, `กำลังดูแล`, `ปิดแล้ว`), นับเปิดอ่าน (`read`) เมื่อคลิกเปิดแชทจริงเท่านั้น (ไม่นับตอนโหลดลิสต์), แอดมินพิมพ์ตอบ = รับเรื่อง (`claim`) อัตโนมัติ, ปุ่ม **รับเรื่อง** และ **ปิดเคสและคืนให้ AI**
+- **DB Trigger Guard** (`helpdesk_guard_pause`) + `adminPause.ts` + Webhooks: ระหว่างที่มีเคสเปิดอยู่ บอทจะไม่หลุดมาตอบแทรกแม้ครบ 1 ชั่วโมงหรือลูกค้าพิมพ์ `/ai` จนกว่าแอดมินจะกดปิดเคส ซึ่งจะคืนงานให้บอทอัตโนมัติใน transaction เดียวกัน
+
+### 2.3 SLA & Escalation Alert — ✅ เสร็จ
+- **SLA Cron & Lease Worker** (`src/app/api/cron/helpdesk-sla/route.ts`, `src/lib/helpdesk/slaWorker.ts`, RPC `helpdesk_claim_sla`, migration `20261210001000_helpdesk_sla_scheduler.sql`): รันทุก 2 นาทีผ่าน `pg_cron`/`pg_net` จับเคสด่วนที่ยังไม่มีคนเปิดอ่านครบ 15 นาทีพร้อม lease 5 นาทีกันส่งซ้ำ ตรวจซ้ำก่อนยิงแจ้งเตือนผ่าน LINE แอดมินของร้าน และบันทึก `sla_alerted_at` เมื่อส่งสำเร็จเท่านั้น *(Telegram ยังไม่ได้เพิ่ม — รองรับ LINE ของร้านก่อน)*
+
+**การตรวจสอบ:** เทสใหม่ 12 unit tests (`helpdeskHandoff.test.ts`, `helpdeskSlaCron.test.ts`, `inboxTakeover.test.ts`) + 7 PostgreSQL integration tests จริงบน PGlite (`tests/sql/helpdesk.mjs`) — ชุดทดสอบทั้งโปรเจค 450/450 pass, `tsc --noEmit` ผ่าน, `next build` compile + TypeScript ผ่าน
 
 ---
 
@@ -54,5 +63,5 @@
 | เฟส | ชื่อ | สถานะ | Commit |
 |---|---|---|---|
 | 1 | AI Support & Complaint Intelligence | ✅ เสร็จ | `4281ef3` |
-| 2 | Helpdesk & Ticket Management | ⏳ ยังไม่เริ่ม | — |
+| 2 | Helpdesk & Ticket Management | ✅ เสร็จ | `feat/helpdesk-phase-2` → `main` |
 | 3 | Gemini Live Audio | ⏳ ยังไม่เริ่ม | — |

@@ -12,6 +12,7 @@ import { notifyShopAdmin } from '@/lib/billing/ownerAlerts'
 import { codOrderRefusal, isCodPaymentMethod, shopCodEnabled } from '@/lib/ai/codPolicy'
 import { carrierName, trackingLink } from '@/lib/orders/tracking'
 import { adminPausePayload } from '@/lib/inbox/adminPause'
+import { openHelpdeskTicket } from '@/lib/inbox/helpdeskHandoff'
 import { documentDownloadPath, documentViewPath, quotationAcceptPath } from '@/lib/docs/acceptToken'
 import { searchKnowledgeForTool } from '@/lib/knowledge/retrieve'
 import { buildKnowledgeQuery } from '@/lib/ai/knowledgeQuery'
@@ -736,10 +737,11 @@ export async function executeTool(
   }
 
   if (toolName === 'request_human_agent') {
-    // Paused for an hour like the customer's own "/admin" command. Without paused_until the
-    // webhooks measure the pause from the previous message, so a customer who kept writing
-    // within the hour kept the bot silent for good (Messenger, 20 Oct 2026).
-    await supabase.from('conversations').update(adminPausePayload()).eq('id', conversationId)
+    // Store the case and hold the bot atomically before any best-effort channel alert.
+    const ticket = shopFeatures.helpdesk_tickets === true
+      ? await openHelpdeskTicket({ db: supabaseAdmin, shopId, conversationId, args })
+      : null
+    if (!ticket) await supabase.from('conversations').update(adminPausePayload()).eq('id', conversationId)
 
     const customerName = String(args.customer_name || '').trim()
     const phone = String(args.phone || '').trim()
@@ -762,7 +764,7 @@ export async function executeTool(
     const baseUrl = process.env.NEXT_PUBLIC_APP_URL || 'https://app.dealmee.app'
     // Phase 1.3 (callCenterSupport.ts): the bot's 4-line case summary, so an admin reads
     // the case instead of scrolling a long thread. An urgent turn says so in the header.
-    const caseSummary = String(args.case_summary || '').trim()
+    const caseSummary = ticket?.summary || String(args.case_summary || '').trim()
     const isUrgent = String(args.urgency || '').toLowerCase() === 'urgent' || /โกรธจัด|ด่วน/.test(String(args.reason || ''))
     const notifyText = [
       phone || interest
