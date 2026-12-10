@@ -42,7 +42,7 @@ async function takeOver(db: Awaited<ReturnType<typeof createClient>>, shopId: st
   }
 }
 
-export async function sendMessage(conversationId: string, messageText: string) {
+export async function sendMessage(conversationId: string, messageText: string): Promise<ActionResult> {
   const supabase = await createClient()
 
   const { data: { user }, error: userError } = await supabase.auth.getUser()
