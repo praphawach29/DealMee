@@ -1016,7 +1016,9 @@ export async function updateHrBridgeSettings(params: { enabled: boolean; bridgeU
   return {
     success: params.enabled
       ? `เปิดใช้งานการเชื่อมต่อระบบลงเวลา${companyName ? ` (${companyName})` : ''} เรียบร้อยแล้ว`
-      : 'บันทึกการตั้งค่าระบบลงเวลาเรียบร้อยแล้ว',
+      : parsedData && effectiveKey
+        ? 'บันทึกการตั้งค่าแล้ว แต่สถานะยังปิดอยู่ — กรุณาติ๊ก "เปิดใช้งาน" ที่มุมขวาบนแล้วกดบันทึกอีกครั้งเพื่อให้บอทเริ่มดึงข้อมูล'
+        : 'บันทึกการตั้งค่าระบบลงเวลาเรียบร้อยแล้ว',
     companyName,
     apiKeyPrefix: effectiveKey ? `${effectiveKey.slice(0, 10)}...` : '',
   }

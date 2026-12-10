@@ -12,6 +12,7 @@ import {
   parseHrBridgeUrl,
 } from '@/lib/hrBridge/client'
 import { toolsOfferedForShop } from '@/lib/ai/salesAgentEngine'
+import { checkGrounding } from '@/lib/ai/grounding'
 
 test('parseHrBridgeUrl parses valid ai-bridge URL and rejects invalid URLs', () => {
   const ok = parseHrBridgeUrl('https://demo.supabase.co/functions/v1/ai-bridge?company_id=comp-123')
@@ -166,4 +167,24 @@ test('formatHrBridgeContextForPrompt, Flex card, and toolsOfferedForShop work as
   assert.ok(withHr.includes('check_hr_attendance'))
   assert.ok(withHr.includes('check_hr_leave_quota'))
   assert.ok(withHr.includes('send_hr_checkin_link'))
+})
+
+test('checkGrounding accepts location and work hours when HR bridge context is in evidence', () => {
+  const hrContext = formatHrBridgeContextForPrompt({
+    company: { id: 'c1', name: 'บริษัท ตัวอย่าง จำกัด', checkinLiffUrl: 'https://liff.line.me/999' },
+    locations: [{ id: 'l1', name: 'สำนักงานใหญ่', address: 'กรุงเทพฯ', workStartTime: '08:30', workEndTime: '17:30' }],
+    leaveDefaults: { sickDays: 30, personalDays: 10, vacationDays: 15 },
+  })
+
+  const verdict = checkGrounding({
+    draft: 'สถานที่ลงชื่อเข้างานคือ สำนักงานใหญ่ เวลาทำงาน 08:30 - 17:30 ค่ะ',
+    customerMessage: 'สอบถามสถานที่ลงชื่อเข้างานครับ',
+    language: 'th',
+    chunks: [],
+    evidenceTexts: [hrContext],
+    hoursEvidence: [hrContext],
+  })
+
+  assert.equal(verdict.grounded, true)
+  assert.equal(verdict.shouldHandoff, false)
 })
