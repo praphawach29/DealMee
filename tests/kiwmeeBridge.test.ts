@@ -8,6 +8,7 @@ import {
   formatKiwmeeContextForPrompt,
   getKiwmeeConfig,
   isKiwmeeBridgeActive,
+  normalizeKiwmeeDate,
   parseKiwmeeAiContextUrl,
 } from '@/lib/kiwmee/client'
 import { toolsOfferedForShop } from '@/lib/ai/salesAgentEngine'
@@ -163,4 +164,53 @@ test('toolsOfferedForShop swaps internal booking tools for Kiwmee tools when bri
   assert.ok(kiwmeeTools.includes('send_kiwmee_booking_link'))
   assert.ok(!kiwmeeTools.includes('book_appointment'))
   assert.ok(!kiwmeeTools.includes('check_available_slots'))
+})
+
+test('fetchKiwmeeAiContext and fetchKiwmeeSlots unwrap { data } envelope and normalize Thai BE dates', async () => {
+  clearKiwmeeCache()
+  assert.equal(normalizeKiwmeeDate('15/12/2569'), '2026-12-15')
+  assert.equal(normalizeKiwmeeDate('2569-12-15'), '2026-12-15')
+  assert.equal(normalizeKiwmeeDate('2026-12-15'), '2026-12-15')
+
+  const wrappedContextFetch: typeof fetch = async () =>
+    new Response(
+      JSON.stringify({
+        data: {
+          brand: { id: 'b-wrap', name: 'WrappedBrand' },
+          branches: [{ id: 's1', slug: 'jackshop', name: 'JackShop', offerings: [] }],
+        },
+      }),
+      { status: 200 }
+    )
+  const ctx = await fetchKiwmeeAiContext(
+    { enabled: true, baseUrl: 'https://kiwmee.up.railway.app', brandId: 'b-wrap' },
+    { fetchFn: wrappedContextFetch, bypassCache: true }
+  )
+  assert.equal(ctx?.brand.name, 'WrappedBrand')
+
+  let requestedUrl = ''
+  const wrappedSlotsFetch: typeof fetch = async (input) => {
+    requestedUrl = String(input)
+    return new Response(
+      JSON.stringify({
+        data: {
+          shop: { slug: 'jackshop', name: 'JackShop', bookingLiffUrl: 'https://liff.line.me/123/jackshop' },
+          date: '2026-12-15',
+          availableCount: 1,
+          slots: [{ time: '09:00', label: '09:00', available: true }],
+        },
+      }),
+      { status: 200 }
+    )
+  }
+  const slotsRes = await fetchKiwmeeSlots(
+    { baseUrl: 'https://kiwmee.up.railway.app', slug: 'jackshop', date: '15/12/2569' },
+    { fetchFn: wrappedSlotsFetch }
+  )
+  assert.equal(slotsRes.ok, true)
+  assert.match(requestedUrl, /date=2026-12-15/)
+  if (slotsRes.ok) {
+    assert.equal(slotsRes.data.shop.slug, 'jackshop')
+    assert.equal(slotsRes.data.availableCount, 1)
+  }
 })
