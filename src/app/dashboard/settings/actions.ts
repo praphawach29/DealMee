@@ -15,6 +15,7 @@ import { facebookPageConflictMessage, facebookPageUsedByOtherShop, fetchLineBotI
 import { buildAutoGreeting } from '@/lib/businessGreeting'
 import { upsertCustomerProfile } from '@/lib/customerMemory'
 import { fetchKiwmeeAiContext, parseKiwmeeAiContextUrl } from '@/lib/kiwmee/client'
+import { fetchHrBridgeContext, parseHrBridgeUrl } from '@/lib/hrBridge/client'
 
 export async function updateBotSettings(formData: FormData) {
   const supabase = await createClient()
@@ -920,5 +921,103 @@ export async function updateKiwmeeSettings(params: { enabled: boolean; aiContext
       ? `เปิดใช้งานการเชื่อมต่อ Kiwmee${brandName ? ` (${brandName})` : ''} เรียบร้อยแล้ว`
       : 'บันทึกการตั้งค่า Kiwmee เรียบร้อยแล้ว',
     brandName,
+  }
+}
+
+/** Tests an external HR Bridge URL + API Key and returns company + locations summary without saving. */
+export async function testHrBridgeConnection(params: { bridgeUrl: string; apiKey: string }) {
+  const supabase = await createClient()
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) return { error: 'กรุณาเข้าสู่ระบบอีกครั้ง' }
+
+  const shop = await getOrCreateShopForUser(supabase, user)
+  const effectiveKey = (params.apiKey || '').trim() || String(shop?.features?.hr_bridge_integration?.apiKey || '').trim()
+  if (!effectiveKey) return { error: 'กรุณากรอก API Key จากหน้าตั้งค่า LINE ของระบบลงเวลา' }
+
+  const parsed = parseHrBridgeUrl(params.bridgeUrl)
+  if (!parsed.ok) return { error: parsed.error }
+
+  const ctx = await fetchHrBridgeContext(
+    { enabled: true, bridgeUrl: parsed.bridgeUrl, companyId: parsed.companyId, apiKey: effectiveKey },
+    { bypassCache: true }
+  )
+  if (!ctx) {
+    return { error: 'เชื่อมต่อระบบลงเวลาไม่สำเร็จ กรุณาตรวจสอบ Bridge URL, API Key และสวิตช์เปิดรับคำขอ' }
+  }
+
+  return {
+    success: `เชื่อมต่อสำเร็จ: บริษัท "${ctx.company.name}" (${ctx.locations.length} จุดลงเวลา)`,
+    companyName: ctx.company.name,
+    locationsCount: ctx.locations.length,
+    locations: ctx.locations.map((l) => ({ id: l.id, name: l.name })),
+  }
+}
+
+/** Saves external HR bridge settings into `shops.features.hr_bridge_integration`. */
+export async function updateHrBridgeSettings(params: { enabled: boolean; bridgeUrl: string; apiKey: string }) {
+  const supabase = await createClient()
+  const { data: { user } } = await supabase.auth.getUser()
+  if (!user) return { error: 'กรุณาเข้าสู่ระบบอีกครั้ง' }
+
+  const shop = await getOrCreateShopForUser(supabase, user)
+  if (!shop?.id) return { error: 'ไม่พบข้อมูลร้านค้า' }
+
+  const existing = (shop.features?.hr_bridge_integration || {}) as Record<string, any>
+  const rawUrl = (params.bridgeUrl || '').trim()
+  const effectiveKey = (params.apiKey || '').trim() || String(existing.apiKey || '').trim()
+  let parsedData: { bridgeUrl: string; companyId: string } | null = null
+  let companyName: string | undefined = existing.companyName
+
+  if (params.enabled || rawUrl) {
+    const parsed = parseHrBridgeUrl(rawUrl)
+    if (!parsed.ok) return { error: parsed.error }
+    parsedData = parsed
+
+    if (params.enabled) {
+      if (!effectiveKey) return { error: 'กรุณากรอก API Key ก่อนเปิดใช้งานการเชื่อมต่อระบบลงเวลา' }
+      const ctx = await fetchHrBridgeContext(
+        { enabled: true, bridgeUrl: parsed.bridgeUrl, companyId: parsed.companyId, apiKey: effectiveKey },
+        { bypassCache: true }
+      )
+      if (!ctx) {
+        return { error: 'เชื่อมต่อระบบลงเวลาไม่สำเร็จ กรุณาตรวจสอบ Bridge URL และ API Key อีกครั้ง' }
+      }
+      companyName = ctx.company.name
+    }
+  }
+
+  const currentFeatures = (shop.features && typeof shop.features === 'object') ? shop.features : {}
+  const updatedFeatures = {
+    ...currentFeatures,
+    hr_bridge_integration: {
+      enabled: Boolean(params.enabled && parsedData && effectiveKey),
+      bridgeUrl: parsedData?.bridgeUrl || '',
+      companyId: parsedData?.companyId || '',
+      apiKey: effectiveKey,
+      apiKeyPrefix: effectiveKey ? `${effectiveKey.slice(0, 10)}...` : '',
+      companyName: companyName || '',
+      updatedAt: new Date().toISOString(),
+    },
+  }
+
+  const { error } = await supabase
+    .from('shops')
+    .update({
+      features: updatedFeatures,
+      updated_at: new Date().toISOString(),
+    })
+    .eq('id', shop.id)
+
+  if (error) {
+    return { error: `บันทึกการเชื่อมต่อระบบลงเวลาไม่สำเร็จ: ${error.message}` }
+  }
+
+  revalidatePath('/dashboard/settings')
+  return {
+    success: params.enabled
+      ? `เปิดใช้งานการเชื่อมต่อระบบลงเวลา${companyName ? ` (${companyName})` : ''} เรียบร้อยแล้ว`
+      : 'บันทึกการตั้งค่าระบบลงเวลาเรียบร้อยแล้ว',
+    companyName,
+    apiKeyPrefix: effectiveKey ? `${effectiveKey.slice(0, 10)}...` : '',
   }
 }
