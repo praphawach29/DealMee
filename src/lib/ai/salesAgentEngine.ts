@@ -2146,10 +2146,19 @@ const NUMBERED_ITEM = /^(\d+[.)])\s*(.+)$/u
 /**
  * Numbered steps arrive as "1. บันทึก OT: กดเมนู..." with single line breaks (CheckMee on LINE,
  * 11 Dec 2026). Give each step a heading line, its detail underneath, and a blank line between
- * steps and around the intro and closing lines. Only runs when the model wrote no blank line.
+ * steps and around the intro and closing lines. Steps the model already spaced are left alone.
  */
 function structureNumberedSteps(text: string): string {
-  if (/\n[ \t]*\n/.test(text)) return text
+  // The model often spaces the intro and the closing line itself but leaves the steps tight
+  // (CheckMee, 11 Dec 2026), so each blank-line block is looked at on its own.
+  return text
+    .split(/\n[ \t]*\n/)
+    .map(structureStepBlock)
+    .join('\n\n')
+}
+
+function structureStepBlock(block: string): string {
+  const text = block
   const lines = text.split('\n').map((l) => l.trim()).filter(Boolean)
   const steps = lines.filter((l) => NUMBERED_ITEM.test(l))
   if (steps.length < 2) return text
