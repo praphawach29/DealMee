@@ -1,6 +1,6 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js'
 import { businessHoursPromptContext } from '@/lib/shop/businessHours'
-import { effectivePlanKey, salesAutomationEnabled, SALES_AUTOMATION_TOOLS, SALES_LOCKED_PROMPT } from '@/lib/billing/trial'
+import { botPausedForInactivity, effectivePlanKey, quotaCheckFailsClosed, salesAutomationEnabled, SALES_AUTOMATION_TOOLS, SALES_LOCKED_PROMPT } from '@/lib/billing/trial'
 import { getShopAiKey, SHOP_AI_PROVIDERS, type ShopAiProvider } from '@/lib/billing/shopAiKey'
 import { notifyByokKeyFailure } from '@/lib/billing/ownerAlerts'
 import { highValueThreshold, isHighValue, HIGH_VALUE_TAG, INFO_ONLY_PROMPT, highValuePrompt } from '@/lib/ai/salesModes'
@@ -1160,8 +1160,11 @@ async function isOverQuota(shop: any, isPlayground?: boolean): Promise<boolean> 
     if (isPlayground) return status.isOverQuota
     return !(await consumeAddonCredit(shop.id, 'messages'))
   } catch (err) {
-    console.error('[isOverQuota] Exception (fail-open):', err)
-    return false // never block a customer's chat due to a quota-check bug
+    // A Free shop's cost is only capped by this check, so when it breaks the customer gets the
+    // holding reply; trials, paid plans and BYOK keep answering rather than lose sales to our bug.
+    const failClosed = quotaCheckFailsClosed(shop)
+    console.error(`[isOverQuota] Exception (${failClosed ? 'fail-closed free' : 'fail-open'}):`, err)
+    return failClosed
   }
 }
 
@@ -1221,7 +1224,10 @@ async function preparePlanningState({
 > {
   const userQuery = shadowReplay ? redactPii(rawUserQuery || '', REPLAY_REDACTION) : (rawUserQuery || '')
   // A shadow replay is not a customer message: it must not spend quota.
-  if (!shadowReplay && await isOverQuota(shop, isPlayground)) {
+  // Idle Free shops (see inactivityStage) are paused by the cron: same holding reply as a spent quota,
+  // no model call. The playground still works so an owner who comes back can test the bot.
+  const pausedForInactivity = !isPlayground && botPausedForInactivity(shop)
+  if (!shadowReplay && (pausedForInactivity || await isOverQuota(shop, isPlayground))) {
     // Language still matters on this path: the quota notice is the one
     // message a customer gets, and the model never runs to set the tone.
     const recentCustomerTexts = conversationHistory?.filter((message) => message.sender === 'user').map((message) => message.text)

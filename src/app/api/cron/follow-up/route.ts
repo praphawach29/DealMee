@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { processDueFollowUpTasks } from '@/lib/ai/proactiveFollowUp'
 import { expirePendingOrders } from '@/lib/orders/expirePendingOrders'
-import { sendTrialReminders } from '@/lib/billing/ownerAlerts'
+import { sendInactivityNotices, sendTrialReminders } from '@/lib/billing/ownerAlerts'
 import { processWalletRenewals } from '@/lib/billing/walletRenewal'
 import { expirePausedConversations } from '@/lib/inbox/adminPause'
 import { createAdminClient } from '@/lib/supabase/admin'
@@ -36,6 +36,7 @@ async function handleFollowUpCron(req: NextRequest) {
     const orders = await expirePendingOrders()
     const trialReminders = await sendTrialReminders()
     const walletRenewals = await processWalletRenewals()
+    const inactivity = await sendInactivityNotices()
     // Hands chats back to the bot when the admin's hour is up, without waiting for the
     // customer to write again
     const adminPauses = await expirePausedConversations()
@@ -50,6 +51,7 @@ async function handleFollowUpCron(req: NextRequest) {
       orders,
       trialReminders,
       walletRenewals,
+      inactivity,
       adminPauses,
       demoCleanup: demoError ? null : demoCleanup,
     })

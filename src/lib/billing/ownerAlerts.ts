@@ -1,5 +1,12 @@
 import { createAdminClient } from '@/lib/supabase/admin'
-import { TRIAL_DAYS, trialStatus } from './trial'
+import {
+  botPausedForInactivity,
+  FREE_MESSAGE_LIMIT,
+  INACTIVITY_PAUSE_DAYS,
+  inactivityStage,
+  TRIAL_DAYS,
+  trialStatus,
+} from './trial'
 import { isOrderPaid } from '@/lib/orders/paymentState'
 import { adminLineRecipient, shouldSendAdminAlert } from '@/lib/line/adminAlertRouting'
 
@@ -45,6 +52,12 @@ async function setFeatureFlag(shopId: string, key: string, value: unknown) {
   await admin.from('shops').update({ features: { ...((data?.features as Record<string, any>) || {}), [key]: value } }).eq('id', shopId)
 }
 
+async function setFeatureFlags(shopId: string, flags: Record<string, unknown>) {
+  const admin = createAdminClient()
+  const { data } = await admin.from('shops').select('features').eq('id', shopId).single()
+  await admin.from('shops').update({ features: { ...((data?.features as Record<string, any>) || {}), ...flags } }).eq('id', shopId)
+}
+
 /** Orders and paid revenue since the trial began, for the reminder messages. */
 async function trialResults(shopId: string, since: Date) {
   const admin = createAdminClient()
@@ -75,7 +88,7 @@ function reminderText(key: ReminderKey, results: { orders: number; revenue: numb
   if (key === 'd1') {
     return `⏰ ช่วงทดลอง DealMee จะหมดพรุ่งนี้${stats}\n\nอัปเกรดวันนี้ บอทจะรับออเดอร์และตรวจสลิปให้ต่อได้ทันที: ${UPGRADE_URL}`
   }
-  return `ช่วงทดลอง DealMee หมดแล้ว ร้านของคุณย้ายมาใช้แพ็กเกจ Free${stats}\n\nข้อมูลทั้งหมดยังอยู่ครบ บอทยังตอบคำถามลูกค้าได้ (100 ข้อความ/เดือน) ส่วนออเดอร์และสลิปจะส่งให้แอดมินดูแลเอง\nอัปเกรดเมื่อไหร่ ทุกอย่างกลับมาทำงานทันที: ${UPGRADE_URL}`
+  return `ช่วงทดลอง DealMee หมดแล้ว ร้านของคุณย้ายมาใช้แพ็กเกจ Free${stats}\n\nข้อมูลทั้งหมดยังอยู่ครบ บอทยังตอบคำถามลูกค้าได้ (${FREE_MESSAGE_LIMIT} ข้อความ/เดือน) ส่วนออเดอร์และสลิปจะส่งให้แอดมินดูแลเอง\nอัปเกรดเมื่อไหร่ ทุกอย่างกลับมาทำงานทันที: ${UPGRADE_URL}`
 }
 
 /**
@@ -120,6 +133,8 @@ export async function sendTrialReminders(limit = 50): Promise<{ checked: number;
  * a holding reply until someone answers or the shop upgrades.
  */
 export async function notifyQuotaExhausted(shop: Shop): Promise<void> {
+  // A bot paused for inactivity also returns the holding reply, but the quota isn't the reason
+  if (botPausedForInactivity(shop)) return
   const period = new Date().toISOString().slice(0, 7)
   if (shop.features?.quota_alert_period === period) return
   await pushToOwner(
@@ -152,4 +167,78 @@ export async function notifyByokKeyFailure(shop: Shop, provider: string, reason:
     // Offline or test environment
   }
   return ok
+}
+
+/**
+ * Idle Free shops: a LINE warning once the owner has been away 23 days, and at 30 days the bot
+ * pauses (features.bot_paused_inactive; customers get the holding reply) with a second message.
+ * Each step is recorded in features.inactivity_notices_sent so it goes out once. Opening the
+ * dashboard clears the pause (see recordOwnerVisit). Run from the follow-up cron.
+ */
+export async function sendInactivityNotices(limit = 100): Promise<{ checked: number; warned: number; paused: number }> {
+  const admin = createAdminClient()
+  const now = new Date()
+  const cutoff = new Date(now.getTime() - 20 * 86_400_000).toISOString()
+
+  // Cheap pre-filter in SQL; inactivityStage makes the real call (plan, trial end, grace)
+  const { data: shops } = await admin
+    .from('shops')
+    .select('id, plan, plan_key, trial_expires_at, plan_expires_at, owner_last_seen_at, line_token, owner_line_id, features')
+    .lt('owner_last_seen_at', cutoff)
+    .or('features->>bot_paused_inactive.is.null,features->>bot_paused_inactive.neq.true')
+    .order('owner_last_seen_at', { ascending: true })
+    .limit(limit)
+
+  let warned = 0
+  let paused = 0
+  for (const shop of shops || []) {
+    const stage = inactivityStage(shop, now)
+    if (stage === 'none') continue
+    const already: string[] = Array.isArray(shop.features?.inactivity_notices_sent) ? shop.features.inactivity_notices_sent : []
+    if (stage === 'warn' && !already.includes('warn')) {
+      await pushToOwner(
+        shop,
+        `⏰ ร้านของคุณไม่ได้เข้า DealMee มาหลายวันแล้ว\n\nหากไม่เข้าใช้งานภายใน ${INACTIVITY_PAUSE_DAYS - 23} วัน บอทจะหยุดตอบลูกค้าชั่วคราว (ลูกค้าจะได้รับข้อความว่าแอดมินจะตอบกลับ) แค่เปิดหน้าแดชบอร์ดอีกครั้ง บอทก็จะกลับมาทำงานทันที\n${APP_URL}/dashboard`
+      )
+      await setFeatureFlag(shop.id, 'inactivity_notices_sent', [...already, 'warn'])
+      warned++
+    } else if (stage === 'pause' && !botPausedForInactivity(shop)) {
+      // Pause first, notify second: a LINE failure must not leave a shop answering for free forever
+      await setFeatureFlags(shop.id, {
+        bot_paused_inactive: true,
+        inactivity_notices_sent: [...already.filter((k) => k !== 'pause'), 'warn', 'pause'],
+      })
+      await pushToOwner(
+        shop,
+        `⏸️ บอท DealMee ของร้านหยุดตอบลูกค้าชั่วคราว เพราะไม่มีการเข้าใช้งานมา ${INACTIVITY_PAUSE_DAYS} วัน\n\nลูกค้าที่ทักมาจะได้รับข้อความว่าแอดมินจะตอบกลับ กรุณาตอบใน Inbox เปิดหน้าแดชบอร์ดอีกครั้ง บอทจะกลับมาทำงานทันที:\n${APP_URL}/dashboard`
+      )
+      paused++
+    }
+  }
+  return { checked: shops?.length || 0, warned, paused }
+}
+
+/**
+ * Called on dashboard loads: stamps the owner's visit (at most every 12 hours) and lifts an
+ * inactivity pause so the bot answers again straight away. Never throws.
+ */
+export async function recordOwnerVisit(shop: Shop | null | undefined, now = new Date()): Promise<void> {
+  try {
+    if (!shop?.id) return
+    const last = shop.owner_last_seen_at ? new Date(shop.owner_last_seen_at).getTime() : 0
+    const paused = botPausedForInactivity(shop)
+    if (!paused && now.getTime() - last < 12 * 3600 * 1000) return
+
+    const admin = createAdminClient()
+    const patch: Record<string, unknown> = { owner_last_seen_at: now.toISOString() }
+    if (paused || Array.isArray(shop.features?.inactivity_notices_sent)) {
+      // Re-read so a settings save made in between isn't overwritten with a stale copy
+      const { data } = await admin.from('shops').select('features').eq('id', shop.id).single()
+      const { bot_paused_inactive: _p, inactivity_notices_sent: _n, ...rest } = (data?.features as Record<string, any>) || {}
+      patch.features = rest
+    }
+    await admin.from('shops').update(patch).eq('id', shop.id)
+  } catch (err) {
+    console.error('[OwnerAlerts] recordOwnerVisit failed:', err)
+  }
 }

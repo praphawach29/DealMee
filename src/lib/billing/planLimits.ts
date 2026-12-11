@@ -1,5 +1,5 @@
 import { createAdminClient } from '@/lib/supabase/admin'
-import { effectivePlanKey, TRIAL_MESSAGE_LIMIT, TRIAL_SLIP_LIMIT } from './trial'
+import { effectivePlanKey, FREE_MESSAGE_LIMIT, TRIAL_MESSAGE_LIMIT, TRIAL_SLIP_LIMIT } from './trial'
 import { getCurrentPeriod } from './usage'
 
 export type AddonKind = 'messages' | 'slips'
@@ -14,7 +14,7 @@ export interface PlanLimits {
 
 // Used when a plan has no row in `plans` (matches the 2026-10-20 wallet migration)
 const DEFAULT_LIMITS: Record<string, { messages: number; slips: number }> = {
-  free: { messages: 100, slips: 0 },
+  free: { messages: FREE_MESSAGE_LIMIT, slips: 0 },
   starter: { messages: 1000, slips: 100 },
   pro: { messages: 3000, slips: 300 },
   agency: { messages: 8000, slips: 1000 },
