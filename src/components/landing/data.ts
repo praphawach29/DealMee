@@ -4,7 +4,7 @@ import { PackageTier, AddonPack, FeatureRow } from './types'
 export const DEALMEE_LINE_OA = { id: '@dealmee', url: 'https://line.me/R/ti/p/@dealmee' }
 
 // Keep in sync with the `plans` and `addon_packs` tables (wallet billing migration)
-export const freePlan = { price: 0, msgLimit: 100 }
+export const freePlan = { price: 0, msgLimit: 50 }
 
 export const packagesData: PackageTier[] = [
   {

@@ -7,6 +7,7 @@ import { loginUrl, REQUEST_PATH_HEADER, safeNextPath } from '@/lib/auth/safeNext
 import DashboardClientLayout, { type ShellNotification } from './DashboardClientLayout'
 import { planLabel } from '@/lib/billing/planLabel'
 import TrialBanner from './components/TrialBanner'
+import { recordOwnerVisit } from '@/lib/billing/ownerAlerts'
 
 export default async function DashboardLayout({
   children,
@@ -34,6 +35,9 @@ export default async function DashboardLayout({
     const resume = requested.startsWith('/dashboard') ? requested : '/dashboard'
     redirect(`/onboarding?next=${encodeURIComponent(resume)}`)
   }
+
+  // Stamps the owner's visit and lifts an inactivity pause; throttled to once per 12 hours
+  await recordOwnerVisit(shop)
 
   const bizType = shop?.business_type || 'retail'
   const features = (shop?.features as Record<string, boolean>) || {}

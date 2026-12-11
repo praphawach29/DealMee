@@ -11,6 +11,12 @@
 export const TRIAL_DAYS = 14
 export const TRIAL_MESSAGE_LIMIT = 300
 export const TRIAL_SLIP_LIMIT = 50
+/** AI messages per month on the Free plan (2026-12-11: cut from 100). Fallback when `plans` has no free row. */
+export const FREE_MESSAGE_LIMIT = 50
+/** Free shops whose owner hasn't opened the dashboard: warn the owner after this many days... */
+export const INACTIVITY_WARN_DAYS = 23
+/** ...and stop the bot (customers get the holding reply) after this many. */
+export const INACTIVITY_PAUSE_DAYS = 30
 /** Days a paid plan keeps working after plan_expires_at, so a late top-up doesn't interrupt sales */
 export const PLAN_GRACE_DAYS = 3
 
@@ -66,3 +72,40 @@ export const SALES_LOCKED_PROMPT = `
 
 [ระบบขายอัตโนมัติของร้านยังไม่เปิดใช้งาน]
 ตอนนี้คุณยังสร้างออเดอร์ ส่ง QR ออกใบเสนอราคา หรือให้ส่วนลดเองไม่ได้ เมื่อลูกค้าต้องการสั่งซื้อหรือชำระเงิน ให้สรุปสินค้า จำนวน ชื่อ เบอร์โทร และที่อยู่ที่ลูกค้าแจ้ง แล้วเรียก request_human_agent เพื่อให้แอดมินดูแลการสั่งซื้อต่อ โดยบอกลูกค้าอย่างสุภาพว่าแอดมินจะติดต่อกลับเพื่อยืนยันออเดอร์ ห้ามพูดถึงแพ็กเกจหรือการหมดอายุกับลูกค้า`
+
+type InactivityFields = ShopPlanFields & {
+  owner_last_seen_at?: string | null
+  features?: Record<string, any> | null
+}
+
+export type InactivityStage = 'none' | 'warn' | 'pause'
+
+/**
+ * Where an idle Free shop stands. The clock starts at the owner's last dashboard visit, or at the
+ * end of the trial if that is later, so a shop is never paused sooner than 30 days after its
+ * trial. Paid plans and running trials are never idle. A shop with no recorded visit counts as active.
+ */
+export function inactivityStage(shop: InactivityFields | null | undefined, now = new Date()): InactivityStage {
+  if (!shop || effectivePlanKey(shop, now) !== 'free') return 'none'
+  const seen = shop.owner_last_seen_at ? new Date(shop.owner_last_seen_at).getTime() : NaN
+  if (!Number.isFinite(seen)) return 'none'
+  const trialEnd = shop.trial_expires_at ? new Date(shop.trial_expires_at).getTime() : 0
+  const idleDays = (now.getTime() - Math.max(seen, trialEnd)) / 86_400_000
+  if (idleDays >= INACTIVITY_PAUSE_DAYS) return 'pause'
+  if (idleDays >= INACTIVITY_WARN_DAYS) return 'warn'
+  return 'none'
+}
+
+/** The cron set features.bot_paused_inactive; the bot answers customers with the holding reply while it stays set. */
+export function botPausedForInactivity(shop: InactivityFields | null | undefined): boolean {
+  return shop?.features?.bot_paused_inactive === true
+}
+
+/**
+ * When the quota lookup itself fails: a Free shop is treated as over quota (the customer gets the
+ * holding reply, the cost stays capped); trials, paid plans and BYOK keep answering, since a
+ * bug on our side shouldn't cut off a shop that pays.
+ */
+export function quotaCheckFailsClosed(shop: ShopPlanFields | null | undefined): boolean {
+  return effectivePlanKey(shop) === 'free'
+}
